@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sistema de Asistencia Médica</title>
+  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;600;700&display=swap" rel="stylesheet">
+  <?!= include('Styles'); ?>
+</head>
+<body>
+
+  <!-- LOADER OVERLAY -->
+  <div id="loader" class="loader-overlay hidden">
+    <div class="spinner"></div>
+  </div>
+
+  <!-- ── HOME VIEW ── -->
+  <div class="card" id="home-view" style="text-align:center;">
+    <h1 class="glow-title">Metabolic Assist</h1>
+    <h2 class="subtitle">Asistencia de Medicina Metabólica</h2>
+    <div style="margin: 30px 0;">
+      <button onclick="startPlanillaLogin()" style="display:block;width:100%;margin-bottom:15px;padding:15px;font-size:1.2rem;background:#3b82f6;color:white;border:none;border-radius:8px;font-weight:bold;cursor:pointer;box-shadow:0 4px 6px -1px rgba(0,0,0,0.5);">📋 Turno de Planilla</button>
+      <button onclick="showSPSupervisors()" style="display:block;width:100%;margin-bottom:15px;padding:15px;font-size:1.2rem;background:#8b5cf6;color:white;border:none;border-radius:8px;font-weight:bold;cursor:pointer;box-shadow:0 4px 6px -1px rgba(0,0,0,0.5);">🩺 Servicios Profesionales</button>
+    </div>
+    <div style="margin-top: 40px;">
+      <button onclick="showAdminLogin()" style="background:transparent;border:1px solid #475569;color:#94a3b8;font-size:0.9rem;padding:8px 16px;border-radius:20px;cursor:pointer;">⚙️ Acceso Administrativo</button>
+    </div>
+  </div>
+
+  <!-- ── PLANILLA GROUPS ── -->
+  <div class="card hidden" id="groups-view" style="max-width:1000px; width:95%;">
+    <div style="text-align: left; margin-bottom: 10px;">
+      <button class="btn-back" onclick="goHome()" style="font-size:1.1rem; font-weight:bold; color:#94a3b8; padding:5px 0;">← Volver</button>
+    </div>
+    <h1 class="glow-title">Metabolic Assist</h1>
+    <h2 class="subtitle" id="groups-title">Selecciona tu Grupo</h2>
+    <div id="groups-grid" style="display:grid; grid-template-columns:repeat(auto-fill, minmax(200px, 1fr)); gap:15px;"></div>
+  </div>
+
+  <!-- ── SP SUPERVISORS ── -->
+  <div class="card hidden" id="sp-view" style="max-width:1000px; width:95%;">
+    <div style="text-align: left; margin-bottom: 10px;">
+      <button class="btn-back" onclick="goHome()" style="font-size:1.1rem; font-weight:bold; color:#94a3b8; padding:5px 0;">← Volver</button>
+    </div>
+    <h1 class="glow-title">Metabolic Assist</h1>
+    <h2 class="subtitle">Selecciona tu Supervisor SP</h2>
+    <div id="sp-grid" style="display:grid; grid-template-columns:repeat(auto-fill, minmax(200px, 1fr)); gap:15px;"></div>
+  </div>
+
+  <!-- ── LOGIN MODAL / VIEW ── -->
+  <div class="card hidden" id="login-view">
+    <div style="text-align: left; margin-bottom: 10px;">
+      <button class="btn-back" onclick="closeLogin()" style="font-size:1.1rem; font-weight:bold; color:#94a3b8; padding:5px 0;">← Cancelar</button>
+    </div>
+    <h1 class="glow-title">Metabolic Assist</h1>
+    <h2 class="subtitle" id="login-subtitle">Identifícate</h2>
+    <div class="field-group">
+      <label class="field-label">NOMBRE COMPLETO O DUI SIN GUION</label>
+      <input id="username" type="text" placeholder="Escribe aquí..." autocomplete="off">
+      <small class="hint">Puedes ingresar tu nombre como aparece en la lista o tu número de DUI sin guion</small>
+    </div>
+    <div id="login-error" class="error-msg"></div>
+    <button id="btn-login" onclick="handleLogin()">Ingresar</button>
+  </div>
+
+  <!-- ── MÉDICO ── -->
+  <div class="card hidden" id="doctor-view">
+    <div style="text-align: left; margin-bottom: 10px;">
+      <button class="btn-back" onclick="goHome()" style="font-size:1.1rem; font-weight:bold; color:#94a3b8; padding:5px 0;">← Salir</button>
+    </div>
+    <h1 class="glow-title">Metabolic Assist</h1>
+    <div id="user-info-doc" class="user-info"></div>
+    <h2 class="subtitle">Registro de Asistencia</h2>
+    <div id="attendance-form"></div>
+  </div>
+
+  <!-- ── SUPERVISOR ── -->
+  <div class="card hidden" id="supervisor-view">
+    <div style="text-align: left; margin-bottom: 10px;">
+      <button class="btn-back" onclick="goHome()" style="font-size:1.1rem; font-weight:bold; color:#94a3b8; padding:5px 0;">← Salir</button>
+    </div>
+    <h1 class="glow-title">Metabolic Assist</h1>
+    <div id="user-info-sup" class="user-info"></div>
+    <div id="supervisor-own-attendance" style="margin-bottom:20px;text-align:center;"></div>
+    <h2 class="subtitle">Gestión de Grupo</h2>
+    <div id="members-list"></div>
+  </div>
+
+  <!-- ── VISTA MAESTRA (JEFES DE TURNO) ── -->
+  <div class="card hidden" id="master-view" style="max-width:1100px; width:95%;">
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:15px;">
+      <button class="btn-back" onclick="goHome()" style="font-size:1.1rem; font-weight:bold; color:#94a3b8; padding:5px 0; background:none; border:none; cursor:pointer;">← Salir</button>
+      <div id="user-info-master" style="color:#3b82f6; font-weight:bold;"></div>
+    </div>
+    
+    <h1 class="glow-title" style="margin-bottom:10px;">Dashboard Gerencial</h1>
+    
+    <!-- Filtros y Navegación de Fecha -->
+    <div style="background:#1e293b; padding:15px; border-radius:8px; border:1px solid #475569; display:flex; gap:15px; align-items:center; flex-wrap:wrap; margin-bottom:20px;">
+      <div style="flex:1; min-width:200px;">
+        <label class="field-label" style="margin-bottom:5px;">Fecha a consultar:</label>
+        <input type="date" id="master-date-picker" onchange="loadMaster()" style="width:100%; padding:10px; border-radius:6px; background:#0f172a; border:1px solid #3b82f6; color:#fff; font-size:1rem;">
+      </div>
+      <div>
+        <button onclick="loadMaster()" style="background:#3b82f6; color:#fff; border:none; padding:10px 20px; border-radius:6px; cursor:pointer; font-weight:bold; height:100%;">Cargar Datos</button>
+      </div>
+      <div>
+        <button onclick="openManualGroupModal()" style="background:#10b981; color:#fff; border:none; padding:10px 20px; border-radius:6px; cursor:pointer; font-weight:bold; height:100%;">+ Nuevo Grupo / Asignación</button>
+      </div>
+    </div>
+    
+    <!-- Estadísticas Generales -->
+    <div id="master-stats" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(200px, 1fr)); gap:15px; margin-bottom:20px;">
+      <!-- Se llenará dinámicamente -->
+    </div>
+    
+    <!-- Resumen de Turnos Programados -->
+    <div id="master-shifts-stats" style="margin-bottom:20px;">
+      <!-- Se llenará dinámicamente -->
+    </div>
+
+    <!-- Lista de Grupos Desglosados -->
+    <h2 class="subtitle" style="text-align:left; border-bottom:1px solid #334155; padding-bottom:10px;">Desglose Operativo por Grupo</h2>
+    <div id="master-dashboard" style="display:flex; flex-direction:column; gap:15px;"></div>
+  </div>
+
+  <?!= include('Scripts'); ?>
+</body>
+</html>

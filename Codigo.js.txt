@@ -1,0 +1,1769 @@
+// ══════════════════════════════════════════
+// CONFIGURACIÓN
+// ══════════════════════════════════════════
+var SS_ID = '1b9qjxB96B6CRmT9_JG2PzMpEUTDjG5yj4Wn_yliwKVg';
+
+// Base de datos externa de médicos
+var LIST_SS_ID = '1Mz0lR6Wg7JJD3O4mwlkpwqB0C7NPZSTm0XTIuS_XILU';
+var LIST_SHEET_NAME = 'CEL METABOLICA';
+var ID_SHEET_NAME = 'ID';
+var SP_SHEET_NAME = 'Distribución por Supervisor'; 
+
+function doGet() {
+  return HtmlService.createTemplateFromFile('Index')
+    .evaluate()
+    .setTitle('Asistencia Médica')
+    .addMetaTag('viewport', 'width=device-width, initial-scale=1')
+    .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
+}
+
+function include(f) {
+  return HtmlService.createHtmlOutputFromFile(f).getContent();
+}
+
+function hoy() {
+  return Utilities.formatDate(new Date(), 'GMT-6', 'dd/MM/yyyy');
+}
+
+function fechaCelda(v) {
+  if (!v) return '';
+  if (v instanceof Date) return Utilities.formatDate(v, 'GMT-6', 'dd/MM/yyyy');
+  return String(v).trim();
+}
+
+function isSameDay(date1, date2) {
+  if (!date1 || !date2) return false;
+  var d1 = date1 instanceof Date ? date1 : new Date(date1);
+  var d2 = date2 instanceof Date ? date2 : new Date(date2);
+  
+  if (isNaN(d1) || isNaN(d2)) return false;
+  return d1.getFullYear() === d2.getFullYear() &&
+         d1.getMonth() === d2.getMonth() &&
+         d1.getDate() === d2.getDate();
+}
+
+function normalizeName(str) {
+  if (!str) return '';
+  return String(str).normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().toUpperCase();
+}
+
+function isHeader(name) {
+  var n = name.toUpperCase();
+  return (n === 'NOMBRE DE MEDICO' || n === 'NOMBRE DE MÉDICO' || n === 'NOMBRES' || n === 'MÉDICO' || n === 'MEDICO' || n === 'NOMBRE');
+}
+
+// ══════════════════════════════════════════
+// SISTEMA ANTI-COLAPSO (Caché y Reintentos)
+// ══════════════════════════════════════════
+
+function getSSWithRetry(id) {
+  for (var i = 0; i < 4; i++) {
+    try {
+      return SpreadsheetApp.openById(id);
+    } catch (e) {
+      if (i === 3) throw e;
+      Utilities.sleep(1000 + Math.random() * 1500); 
+    }
+  }
+}
+
+function fetchSheetDataWithRetry(ssId, sheetName) {
+  for (var i = 0; i < 4; i++) {
+    try {
+      var ss = SpreadsheetApp.openById(ssId);
+      var sheet = ss.getSheetByName(sheetName);
+      return sheet ? sheet.getDataRange().getValues() : [];
+    } catch (e) {
+      if (i === 3) return []; 
+      Utilities.sleep(1000 + Math.random() * 1500);
+    }
+  }
+}
+
+function getCachedData(ssId, sheetName, cacheKey, cacheSecs) {
+  var cache = CacheService.getScriptCache();
+  var cachedStr = cache.get(cacheKey);
+  
+  if (cachedStr) {
+    try { return JSON.parse(cachedStr); } catch(e) {}
+  }
+  
+  var data = fetchSheetDataWithRetry(ssId, sheetName);
+  
+  if (data && data.length > 0) {
+    try {
+      var jsonStr = JSON.stringify(data);
+      if (jsonStr.length < 100000) { 
+        cache.put(cacheKey, jsonStr, cacheSecs || 120); 
+      }
+    } catch(e) {}
+  }
+  return data;
+}
+
+// ══════════════════════════════════════════
+// LOGIN
+// ══════════════════════════════════════════
+function loginUser(input) {
+  var clean = input.trim().toUpperCase();
+
+  if (clean === 'METAJEFE') {
+    return {
+      ok: true, nombre: 'Administrador (Jefe de Turno)', grupo: 'MASTER',
+      funcion: 'JEFE DE TURNO', horarioPlanilla: '', horarioSP: '',
+      esSupervisor: false, esJefe: true, isSPToday: false, isPlanilla: false
+    };
+  }
+
+  var inputDui = input.trim().replace(/-/g, '');
+  var searchName = clean;
+
+  if (/^\d+$/.test(inputDui)) {
+    var idRows = getCachedData(LIST_SS_ID, ID_SHEET_NAME, 'CACHE_ID_SHEET', 300);
+    for (var j = 1; j < idRows.length; j++) {
+      var rawDui = String(idRows[j][1] || '').trim();
+      if (rawDui) {
+        var duiSheet = String(Math.floor(Number(rawDui))).padStart(9, '0');
+        var duiInput = inputDui.padStart(9, '0');
+        if (duiSheet === duiInput) {
+          searchName = String(idRows[j][0] || '').trim().toUpperCase();
+          break;
+        }
+      }
+    }
+  }
+
+  var rows = getCachedData(LIST_SS_ID, LIST_SHEET_NAME, 'CACHE_CEL_METABOLICA', 120);
+  var currentGroup = '';
+  
+  for (var i = 1; i < rows.length; i++) {
+    var rawGroup = String(rows[i][0] || '').trim();
+    if (rawGroup) currentGroup = rawGroup;
+    
+    var nombre  = String(rows[i][3] || '').trim();
+    if (!nombre || isHeader(nombre)) continue;
+
+    if (nombre.toUpperCase() === searchName) {
+      rows[i][0] = currentGroup;
+      rows[i][1] = currentGroup;
+      
+      var todayDate = new Date();
+      var todayColIdx = -1;
+      var dateRow = rows[1]; 
+      
+      for (var c = 8; c <= 38; c++) { 
+        if (isSameDay(dateRow[c], todayDate)) {
+          todayColIdx = c; break;
+        }
+      }
+      
+      var horarioPlanilla = '';
+      if (todayColIdx !== -1) {
+        horarioPlanilla = String(rows[i][todayColIdx] || '').trim();
+      }
+      
+      var horarioSP = '';
+      var searchDocNorm = normalizeName(nombre);
+      var spRows = getCachedData(LIST_SS_ID, SP_SHEET_NAME, 'CACHE_SP_SHEET', 120);
+      
+      if (spRows.length > 0) {
+        var spDateRowIdx = -1;
+        var spTodayColIdx = -1;
+        
+        var maxRowsToSearch = Math.min(spRows.length, 30);
+        for (var r = 0; r < maxRowsToSearch; r++) {
+          for (var c = 1; c < spRows[r].length; c++) {
+            if (isSameDay(spRows[r][c], todayDate)) {
+              spDateRowIdx = r; spTodayColIdx = c; break;
+            }
+          }
+          if (spDateRowIdx !== -1) break;
+        }
+        
+        if (spTodayColIdx !== -1) {
+          for (var r = spDateRowIdx + 1; r < spRows.length; r++) {
+            var content = String(spRows[r][spTodayColIdx] || '').trim();
+            if (!content) continue;
+            
+            var lines = content.split('\n');
+            for (var l = 0; l < lines.length; l++) {
+              var line = lines[l].trim();
+              if (!line) continue;
+              
+              var docName = line;
+              var shift = "";
+              var firstParen = docName.lastIndexOf('(');
+              var lastParen = docName.lastIndexOf(')');
+              if (firstParen !== -1 && lastParen > firstParen) {
+                shift = docName.substring(firstParen + 1, lastParen).trim();
+                docName = docName.substring(0, firstParen).trim();
+              }
+              
+              docName = docName.replace(/^[\d\.\*\s]+/, '');
+              var dashIdx = docName.indexOf(' - ');
+              if (dashIdx !== -1) {
+                var possibleCode = docName.substring(0, dashIdx).trim();
+                if (possibleCode.indexOf(' ') === -1 && possibleCode.length <= 12) {
+                  docName = docName.substring(dashIdx + 3).trim();
+                }
+              }
+              docName = docName.replace(/^[-–—]\s*/, '').trim();
+              
+              if (normalizeName(docName) === searchDocNorm && !isHeader(docName)) {
+                horarioSP = shift || 'TURNO EXTRA SP';
+                break;
+              }
+            }
+            if (horarioSP) break;
+          }
+        }
+      }
+      
+      return buildUser(rows[i], nombre, horarioPlanilla, horarioSP);
+    }
+  }
+  return { ok: false, msg: 'No encontrado. Verifica tu nombre completo o DUI sin guion.' };
+}
+
+function buildUser(row, nombre, horarioPlanilla, horarioSP) {
+  var funcion = String(row[4] || '').trim();
+  var fUpper = funcion.toUpperCase();
+  var grupo = String(row[1] || row[0] || '').trim();
+  
+  var isSPToday = false;
+  if (fUpper.indexOf('SUPERVISOR') >= 0) {
+    var spSups = getSPSupervisors();
+    for (var k = 0; k < spSups.length; k++) {
+      if (spSups[k].nombre === nombre) {
+        isSPToday = true;
+        break;
+      }
+    }
+  }
+
+  var match = grupo.match(/\d+/);
+  var isPlanilla = false;
+  if (match && parseInt(match[0], 10) <= 25) {
+    isPlanilla = true;
+  }
+
+  return {
+    ok:           true,
+    nombre:       nombre,
+    grupo:        grupo,
+    funcion:      funcion,
+    horarioPlanilla: horarioPlanilla || '',
+    horarioSP:    horarioSP || '',
+    esSupervisor: fUpper.indexOf('SUPERVISOR') >= 0,
+    esJefe:       false,
+    isSPToday:    isSPToday, 
+    isPlanilla:   isPlanilla 
+  };
+}
+
+// ══════════════════════════════════════════
+// VERIFICAR ASISTENCIA DEL DÍA
+// ══════════════════════════════════════════
+function checkAttendance(nombre, tipoTurno) {
+  var fechaHoy = hoy();
+  var tipoBuscado = (tipoTurno || 'PLANILLA').toUpperCase();
+  
+  var aRows = fetchSheetDataWithRetry(SS_ID, 'Tabla_asistencia');
+  if (aRows && aRows.length > 0) {
+    for (var i = 1; i < aRows.length; i++) {
+      var fechaFila = fechaCelda(aRows[i][0]);
+      var nombreFila = String(aRows[i][2] || '').trim();
+      var tipoFila = String(aRows[i][5] || '').trim().toUpperCase();
+      
+      if (fechaFila === fechaHoy && nombreFila === nombre && tipoFila === tipoBuscado) {
+        return {
+          registered:  true, categoria: String(aRows[i][4] || ''), tipo: tipoFila,
+          entrada: String(aRows[i][6] || ''), salida: String(aRows[i][7] || ''),
+          inicioComida: String(aRows[i][8] || ''), finComida: String(aRows[i][9] || ''),
+          descanso: String(aRows[i][10] || ''), ubicacion: String(aRows[i][11] || '')
+        };
+      }
+    }
+  }
+
+  var pRows = fetchSheetDataWithRetry(SS_ID, 'Asistencia_Pendiente');
+  if (pRows && pRows.length > 0) {
+    for (var j = 1; j < pRows.length; j++) {
+      var fechaPFila = fechaCelda(pRows[j][0]);
+      var nombrePFila = String(pRows[j][3] || '').trim(); 
+      var tipoPFila = String(pRows[j][6] || '').trim().toUpperCase();
+      
+      if (fechaPFila === fechaHoy && nombrePFila === nombre && tipoPFila === tipoBuscado) {
+        return {
+          registered:  true, categoria: String(pRows[j][5] || ''), tipo: tipoPFila,
+          entrada: String(pRows[j][7] || ''), salida: String(pRows[j][8] || ''),
+          inicioComida: String(pRows[j][9] || ''), finComida: String(pRows[j][10] || ''),
+          descanso: String(pRows[j][11] || ''), ubicacion: String(pRows[j][13] || '')
+        };
+      }
+    }
+  }
+  
+  return { registered: false };
+}
+
+// ══════════════════════════════════════════
+// GUARDAR ASISTENCIA
+// ══════════════════════════════════════════
+function saveAttendance(rec) {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(15000)) throw new Error('El sistema tiene mucho tráfico en este instante. Por favor, vuelve a presionar el botón.');
+  try {
+    var ss = getSSWithRetry(SS_ID);
+    var sheet = ss.getSheetByName('Tabla_asistencia');
+    if (!sheet) {
+      sheet = ss.insertSheet('Tabla_asistencia');
+      sheet.appendRow(['Fecha','Grupo','Nombre','Funcion','Categoria','Tipo',
+        'Entrada','Salida','Inicio_Comida','Fin_Comida','Descanso','Ubicacion','Timestamp']);
+    }
+
+    var fechaHoy = hoy();
+    var rows = sheet.getDataRange().getValues();
+    var rowIdx = -1;
+    var tipoRec = String(rec.tipo).trim().toUpperCase();
+    
+    for (var i = 1; i < rows.length; i++) {
+      var tipoFila = String(rows[i][5]).trim().toUpperCase();
+      if (fechaCelda(rows[i][0]) === fechaHoy && String(rows[i][2]).trim() === rec.nombre && tipoFila === tipoRec) {
+        rowIdx = i + 1; break;
+      }
+    }
+
+    var fila = [
+      fechaHoy, rec.grupo || '', rec.nombre || '', rec.funcion || '',
+      rec.categoria || 'PRESENTE', tipoRec, rec.entrada || '', rec.salida || '',
+      rec.inicioComida|| '', rec.finComida || '', rec.descanso || '',
+      rec.asiento || '', rec.ubicacion || '', new Date()
+    ];
+
+    if (rowIdx > 0) sheet.getRange(rowIdx, 1, 1, fila.length).setValues([fila]);
+    else sheet.appendRow(fila);
+    return 'OK';
+  } finally { lock.releaseLock(); }
+}
+
+// ══════════════════════════════════════════
+// SUPERVISORES Y GRUPOS
+// ══════════════════════════════════════════
+function getGroupsConfig() {
+  var rows = getCachedData(SS_ID, 'Grupos_Config', 'CACHE_GRUPOS_CONFIG', 600);
+  var groups = [];
+  if (!rows || rows.length === 0) {
+    for (var i = 1; i <= 25; i++) groups.push({ nombre: 'GRUPO ' + i, image: '' });
+    return groups;
+  }
+  
+  for (var i = 1; i < rows.length; i++) {
+    var name = String(rows[i][0] || '').trim();
+    if (name) {
+      groups.push({
+        nombre: name, supervisor: String(rows[i][1] || '').trim(), image: String(rows[i][2] || '').trim()
+      });
+    }
+  }
+  return groups;
+}
+
+function getSPSupervisors() {
+  var lRows = getCachedData(LIST_SS_ID, LIST_SHEET_NAME, 'CACHE_CEL_METABOLICA', 120);
+  var validSupervisors = {};
+  if (lRows && lRows.length > 0) {
+    for (var i = 1; i < lRows.length; i++) {
+      var func = String(lRows[i][4] || '').trim().toUpperCase();
+      var nombre = String(lRows[i][3] || '').trim();
+      if (nombre && func.indexOf('SUPERVISOR') >= 0 && !isHeader(nombre)) {
+        validSupervisors[normalizeName(nombre)] = nombre; 
+      }
+    }
+  }
+  
+  var spRows = getCachedData(LIST_SS_ID, SP_SHEET_NAME, 'CACHE_SP_SHEET', 120);
+  var spSups = [];
+  var seen = {};
+  
+  if (spRows && spRows.length > 0) {
+    var targetDate = new Date();
+    var dateRowIdx = -1;
+    var todayColIdx = -1;
+    
+    var maxRowsToSearch = Math.min(spRows.length, 30);
+    for (var r = 0; r < maxRowsToSearch; r++) {
+      for (var c = 1; c < spRows[r].length; c++) {
+        if (isSameDay(spRows[r][c], targetDate)) {
+          dateRowIdx = r; todayColIdx = c; break;
+        }
+      }
+      if (dateRowIdx !== -1) break;
+    }
+    
+    if (todayColIdx !== -1) {
+      var currentSup = '';
+      for (var i = dateRowIdx + 1; i < spRows.length; i++) {
+        var rawSup = String(spRows[i][0] || '').trim();
+        if (rawSup && !isHeader(rawSup)) currentSup = rawSup;
+        
+        var content = String(spRows[i][todayColIdx] || '').trim();
+        var cleanContent = content.replace(/[-–—\s]/g, '');
+        
+        if (cleanContent.length > 0 && currentSup) {
+          var supNorm = normalizeName(currentSup);
+          if (validSupervisors[supNorm] && !seen[supNorm]) {
+            seen[supNorm] = true;
+            spSups.push({ nombre: validSupervisors[supNorm], grupo: 'SP' });
+          }
+        }
+      }
+    }
+  }
+  
+  spSups.sort(function(a, b) {
+    if (a.nombre < b.nombre) return -1;
+    if (a.nombre > b.nombre) return 1;
+    return 0;
+  });
+  
+  return spSups;
+}
+
+// ══════════════════════════════════════════
+// ASISTENCIA PENDIENTE (COLA)
+// ══════════════════════════════════════════
+function savePendingAttendance(rec) {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(15000)) throw new Error('El sistema tiene mucho tráfico en este instante. Por favor, vuelve a presionar el botón.');
+  try {
+    var ss = getSSWithRetry(SS_ID);
+    var sheet = ss.getSheetByName('Asistencia_Pendiente');
+    if (!sheet) {
+      sheet = ss.insertSheet('Asistencia_Pendiente');
+      sheet.appendRow(['Fecha','Grupo','TargetSupervisor','Nombre','Funcion','Categoria','Tipo',
+        'Entrada','Salida','Inicio_Comida','Fin_Comida','Descanso','Asiento','Ubicacion','Timestamp']);
+    }
+
+    var fechaHoy = hoy();
+    var rows = sheet.getDataRange().getValues();
+    var rowIdx = -1;
+    var tipoRec = String(rec.tipo).trim().toUpperCase();
+    
+    for (var i = 1; i < rows.length; i++) {
+      var tipoFila = String(rows[i][6]).trim().toUpperCase();
+      if (fechaCelda(rows[i][0]) === fechaHoy && String(rows[i][3]).trim() === rec.nombre && tipoFila === tipoRec) {
+        rowIdx = i + 1; break;
+      }
+    }
+
+    var fila = [
+      fechaHoy, rec.grupo || '', rec.targetSupervisor || '', rec.nombre || '', rec.funcion || '',
+      rec.categoria || 'PRESENTE', tipoRec, rec.entrada || '', rec.salida || '', 
+      rec.inicioComida || '', rec.finComida || '', rec.descanso || '', 
+      rec.asiento || '', rec.ubicacion || '', new Date()
+    ];
+
+    if (rowIdx > 0) sheet.getRange(rowIdx, 1, 1, fila.length).setValues([fila]);
+    else sheet.appendRow(fila);
+    return 'OK';
+  } finally { lock.releaseLock(); }
+}
+
+function deletePendingRow(nombre, tipoTurno) {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(15000)) throw new Error('El sistema está ocupado.');
+  try {
+    var ss = getSSWithRetry(SS_ID);
+    var sheet = ss.getSheetByName('Asistencia_Pendiente');
+    if (!sheet) return 'Hoja no encontrada';
+    
+    var fechaHoy = hoy();
+    var rows = sheet.getDataRange().getValues();
+    var tipoBuscado = (tipoTurno || 'PLANILLA').toUpperCase();
+    
+    for (var i = 1; i < rows.length; i++) {
+      if (fechaCelda(rows[i][0]) === fechaHoy && String(rows[i][3]).trim() === nombre && String(rows[i][6]).trim().toUpperCase() === tipoBuscado) {
+        sheet.deleteRow(i + 1);
+        return 'Eliminado correctamente';
+      }
+    }
+    return 'No se encontró el registro';
+  } finally { lock.releaseLock(); }
+}
+
+function updatePendingRow(rec) {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(15000)) throw new Error('El sistema está ocupado.');
+  try {
+    var ss = getSSWithRetry(SS_ID);
+    var sheet = ss.getSheetByName('Asistencia_Pendiente');
+    if (!sheet) return 'Hoja no encontrada';
+    
+    var fechaHoy = hoy();
+    var rows = sheet.getDataRange().getValues();
+    var tipoRec = String(rec.tipo).trim().toUpperCase();
+    
+    for (var i = 1; i < rows.length; i++) {
+      if (fechaCelda(rows[i][0]) === fechaHoy && String(rows[i][3]).trim() === rec.nombre && String(rows[i][6]).trim().toUpperCase() === tipoRec) {
+        sheet.getRange(i + 1, 8).setValue(rec.entrada);
+        sheet.getRange(i + 1, 9).setValue(rec.salida);
+        sheet.getRange(i + 1, 10).setValue(rec.inicioComida);
+        sheet.getRange(i + 1, 11).setValue(rec.finComida);
+        sheet.getRange(i + 1, 12).setValue(rec.descanso);
+        sheet.getRange(i + 1, 13).setValue(rec.asiento);
+        return 'Actualizado correctamente';
+      }
+    }
+    return 'No se encontró el registro para actualizar';
+  } finally { lock.releaseLock(); }
+}
+
+// ══════════════════════════════════════════
+// ACTUALIZAR ASISTENCIA APROBADA (Edición posterior)
+// ══════════════════════════════════════════
+function updateApprovedRow(rec) {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(15000)) throw new Error('El sistema está ocupado.');
+  try {
+    var ss = getSSWithRetry(SS_ID);
+    var sheet = ss.getSheetByName('Tabla_asistencia');
+    if (!sheet) return 'Hoja no encontrada';
+    
+    var fechaHoy = hoy();
+    var rows = sheet.getDataRange().getValues();
+    var tipoRec = String(rec.tipo).trim().toUpperCase();
+    
+    for (var i = 1; i < rows.length; i++) {
+      if (fechaCelda(rows[i][0]) === fechaHoy && String(rows[i][2]).trim() === rec.nombre && String(rows[i][5]).trim().toUpperCase() === tipoRec) {
+        sheet.getRange(i + 1, 5).setValue(rec.categoria);
+        sheet.getRange(i + 1, 7).setValue(rec.entrada);
+        sheet.getRange(i + 1, 8).setValue(rec.salida);
+        sheet.getRange(i + 1, 9).setValue(rec.inicioComida);
+        sheet.getRange(i + 1, 10).setValue(rec.finComida);
+        sheet.getRange(i + 1, 11).setValue(rec.descanso);
+        sheet.getRange(i + 1, 12).setValue(rec.asiento);
+        sheet.getRange(i + 1, 13).setValue(rec.ubicacion);
+        return 'Actualizado correctamente';
+      }
+    }
+    return 'No se encontró el registro para actualizar';
+  } finally { lock.releaseLock(); }
+}
+
+function getAvailableDoctors(grupoOrSupervisor, isSP) {
+  var listRows = getCachedData(LIST_SS_ID, LIST_SHEET_NAME, 'CACHE_CEL_METABOLICA', 120);
+  var doctors = [];
+  var seen = {};
+  
+  if(listRows && listRows.length > 0) {
+    for (var i = 1; i < listRows.length; i++) {
+      var nombre = String(listRows[i][3] || '').trim();
+      if (!nombre || isHeader(nombre)) continue;
+      
+      var funcion = String(listRows[i][4] || '').trim();
+      if (funcion.toUpperCase().indexOf('SUPERVISOR') >= 0 || funcion.toUpperCase().indexOf('REFERENTE') >= 0 || funcion.toUpperCase().indexOf('COLABORADOR') >= 0) continue;
+      
+      if (!seen[nombre]) {
+        seen[nombre] = true;
+        doctors.push({ nombre: nombre, funcion: funcion });
+      }
+    }
+  }
+  
+  doctors.sort(function(a, b) {
+    if (a.nombre < b.nombre) return -1;
+    if (a.nombre > b.nombre) return 1;
+    return 0;
+  });
+  
+  return doctors;
+}
+
+function getSPDoctorsForToday(supervisorName, targetDate) {
+  if (!targetDate) targetDate = new Date();
+  var rows = getCachedData(LIST_SS_ID, SP_SHEET_NAME, 'CACHE_SP_SHEET', 120);
+  if (!rows || rows.length === 0) return [];
+  
+  var dateRowIdx = -1;
+  var todayColIdx = -1;
+  
+  var maxRowsToSearch = Math.min(rows.length, 30);
+  for (var r = 0; r < maxRowsToSearch; r++) {
+    for (var c = 1; c < rows[r].length; c++) {
+      if (isSameDay(rows[r][c], targetDate)) {
+        dateRowIdx = r; todayColIdx = c; break;
+      }
+    }
+    if (dateRowIdx !== -1) break;
+  }
+  
+  if (todayColIdx === -1) return [];
+  
+  var doctors = [];
+  var targetSupNorm = normalizeName(supervisorName);
+  var currentSup = '';
+  
+  for (var i = dateRowIdx + 1; i < rows.length; i++) {
+    var rawSup = String(rows[i][0] || '').trim();
+    if (rawSup && !isHeader(rawSup)) currentSup = rawSup;
+    
+    if (normalizeName(currentSup) === targetSupNorm) {
+      var content = String(rows[i][todayColIdx] || '').trim();
+      if (!content) continue;
+      
+      var lines = content.split('\n');
+      for (var l = 0; l < lines.length; l++) {
+        var line = lines[l].trim();
+        if (!line) continue;
+        
+        var docName = line;
+        var shift = "";
+        
+        var firstParen = docName.lastIndexOf('(');
+        var lastParen = docName.lastIndexOf(')');
+        if (firstParen !== -1 && lastParen > firstParen) {
+          shift = docName.substring(firstParen + 1, lastParen).trim();
+          docName = docName.substring(0, firstParen).trim();
+        }
+        
+        docName = docName.replace(/^[\d\.\*\s]+/, '');
+        var dashIdx = docName.indexOf(' - ');
+        if (dashIdx !== -1) {
+          var possibleCode = docName.substring(0, dashIdx).trim();
+          if (possibleCode.indexOf(' ') === -1 && possibleCode.length <= 12) {
+            docName = docName.substring(dashIdx + 3).trim();
+          }
+        }
+        
+        docName = docName.replace(/^[-–—]\s*/, '').trim();
+        
+        if (docName && !isHeader(docName)) {
+          doctors.push({
+            nombre: docName, horarioDia: shift, funcion: 'SP', grupo: supervisorName, tipo: 'SP'
+          });
+        }
+      }
+    }
+  }
+  return doctors;
+}
+
+// ══════════════════════════════════════════
+// PERMUTA: LISTA DE MÉDICOS DEL GRUPO
+// Devuelve los médicos programados hoy en un grupo
+// para el selector del flujo de permuta.
+// ══════════════════════════════════════════
+function getAvailableDoctors(grupo, isSP) {
+  var targetDate = new Date();
+  var result = [];
+
+  if (isSP) {
+    // Grupos SP: supervisor se extrae del nombre "SP - Supervisor"
+    var supName = grupo.indexOf(' - ') >= 0 ? grupo.substring(grupo.indexOf(' - ') + 3).trim() : '';
+    var spRows = getCachedData(LIST_SS_ID, SP_SHEET_NAME, 'CACHE_SP_SHEET', 120);
+    if (!spRows || !spRows.length) return [];
+
+    var spDateRowIdx = -1, spColIdx = -1;
+    for (var r = 0; r < Math.min(spRows.length, 30); r++) {
+      for (var c = 1; c < spRows[r].length; c++) {
+        if (isSameDay(spRows[r][c], targetDate)) { spDateRowIdx = r; spColIdx = c; break; }
+      }
+      if (spDateRowIdx !== -1) break;
+    }
+    if (spColIdx === -1) return [];
+
+    var currentSup = '';
+    for (var r2 = spDateRowIdx + 1; r2 < spRows.length; r2++) {
+      var rawSup = String(spRows[r2][0] || '').trim();
+      if (rawSup && !isHeader(rawSup)) currentSup = rawSup;
+      if (normalizeName(currentSup) !== normalizeName(supName)) continue;
+      var content = String(spRows[r2][spColIdx] || '').trim();
+      if (!content) continue;
+      content.split('\n').forEach(function(line) {
+        line = line.trim().replace(/^[\d\.\*\s]+/, '').replace(/^[-–—]\s*/, '').trim();
+        var di = line.indexOf(' - ');
+        if (di !== -1 && line.substring(0, di).trim().indexOf(' ') === -1 && line.substring(0, di).trim().length <= 12) {
+          line = line.substring(di + 3).trim();
+        }
+        var pi = line.lastIndexOf('(');
+        if (pi !== -1) line = line.substring(0, pi).trim();
+        if (line && !isHeader(line)) result.push({ nombre: line });
+      });
+    }
+
+  } else {
+    // Grupos Planilla
+    var lRows = getCachedData(LIST_SS_ID, LIST_SHEET_NAME, 'CACHE_CEL_METABOLICA', 120);
+    if (!lRows || !lRows.length) return [];
+
+    var dateRow = lRows[1];
+    var planillaColIdx = -1;
+    for (var c2 = 8; c2 <= 38; c2++) {
+      if (isSameDay(dateRow[c2], targetDate)) { planillaColIdx = c2; break; }
+    }
+    if (planillaColIdx === -1) return [];
+
+    var grupoBase = grupo.toUpperCase().replace(/\s+-\s+.*/, '').trim();
+    var currentGroup2 = '';
+    for (var i = 1; i < lRows.length; i++) {
+      var rawGroup = String(lRows[i][0] || '').trim();
+      if (rawGroup) currentGroup2 = rawGroup;
+      if (currentGroup2.toUpperCase() !== grupoBase) continue;
+      var nombre = String(lRows[i][3] || '').trim();
+      var func = String(lRows[i][4] || '').trim().toUpperCase();
+      if (!nombre || isHeader(nombre)) continue;
+      if (func.indexOf('SUPERVISOR') >= 0 || func.indexOf('REFERENTE') >= 0 || func.indexOf('COLABORADOR') >= 0) continue;
+      var hUpper = String(lRows[i][planillaColIdx] || '').trim().toUpperCase();
+      var isAbsent = (hUpper === 'LIBRE' || hUpper === 'VACACIONES' || hUpper === 'RENUNCIA' || hUpper === 'INCAPACIDAD' || !hUpper);
+      if (!isAbsent) result.push({ nombre: nombre });
+    }
+  }
+
+  return result;
+}
+
+// ══════════════════════════════════════════
+// SUPERVISOR: OBTENER MIEMBROS PENDIENTES
+// ══════════════════════════════════════════
+function getPendingMembersList(targetGroup, targetSupSP, isSP) {
+  var fechaHoy = hoy();
+  var targetTipo = isSP ? 'SP' : 'PLANILLA';
+
+  // ── REASIGNACIÓN DE SUPERVISOR A GRUPO ────────────────────────────────
+  // Si este supervisor fue asignado a otro grupo hoy, mostramos ese grupo
+  if (!isSP && targetSupSP) {
+    var supDateStr = Utilities.formatDate(new Date(), 'GMT-6', 'yyyy-MM-dd');
+    var allSupRa = getGroupSupervisorReassignments(supDateStr);
+    var supNormLocal = normalizeName(targetSupSP);
+    for (var gKey in allSupRa) {
+      if (normalizeName(allSupRa[gKey].newSupervisor) === supNormLocal) {
+        // Asignado a este grupo → cargar sus médicos en lugar del propio
+        targetGroup = allSupRa[gKey].grupo;
+        isSP = false;
+        targetTipo = 'PLANILLA';
+        break;
+      }
+    }
+  }
+  // ──────────────────────────────────────────────────────────────────
+
+  var aRows = fetchSheetDataWithRetry(SS_ID, 'Tabla_asistencia') || [];
+  var approvedData = {};
+  for (var j = 1; j < aRows.length; j++) {
+      if (fechaCelda(aRows[j][0]) === fechaHoy && String(aRows[j][4]).trim() !== '') {
+        var tipoFila = String(aRows[j][5]).trim().toUpperCase();
+        if (tipoFila !== targetTipo) continue; 
+        
+        var nombre = String(aRows[j][2]).trim();
+        if(isHeader(nombre)) continue;
+        
+        approvedData[nombre] = {
+          grupo:       String(aRows[j][1]).trim(),
+          categoria:   String(aRows[j][4]),
+          tipo:        tipoFila,
+          entrada:     String(aRows[j][6]),
+          salida:      String(aRows[j][7]),
+          inicioComida:String(aRows[j][8]),
+          finComida:   String(aRows[j][9]),
+          descanso:    String(aRows[j][10]),
+          asiento:     String(aRows[j][11] || aRows[j][12] || ''),
+          ubicacion:   String(aRows[j][13] || aRows[j][11] || '') 
+        };
+      }
+  }
+  
+  var pRows = fetchSheetDataWithRetry(SS_ID, 'Asistencia_Pendiente') || [];
+  var pendingData = {};
+  for (var i = 1; i < pRows.length; i++) {
+    if (fechaCelda(pRows[i][0]) === fechaHoy) {
+      var tipoFila = String(pRows[i][6]).trim().toUpperCase();
+      if (tipoFila !== targetTipo) continue; 
+      
+      var nombreStr = String(pRows[i][3]).trim();
+      if (isHeader(nombreStr) || approvedData[nombreStr]) continue; 
+      
+      var entStr = pRows[i][7];
+      var salStr = pRows[i][8];
+      if (entStr && salStr) {
+        var entMin = toMin(entStr);
+        var salMin = toMin(salStr);
+        var now = new Date();
+        var nowMin = now.getHours() * 60 + now.getMinutes();
+        var isExpired = false;
+        if (entMin >= 0 && salMin >= 0) {
+          if (salMin < entMin) { 
+             if (nowMin > salMin && nowMin < entMin) isExpired = true;
+          } else {
+             if (nowMin > salMin) isExpired = true;
+          }
+        }
+        if (isExpired) continue;
+      }
+      
+      pendingData[nombreStr] = {
+        grupo:       String(pRows[i][1]).trim(),
+        targetSup:   String(pRows[i][2]).trim(),
+        funcion:     String(pRows[i][4]),
+        categoria:   String(pRows[i][5]),
+        tipo:        tipoFila,
+        entrada:     String(pRows[i][7]),
+        salida:      String(pRows[i][8]),
+        inicioComida:String(pRows[i][9]),
+        finComida:   String(pRows[i][10]),
+        descanso:    String(pRows[i][11]),
+        asiento:     String(pRows[i][12]),
+        ubicacion:   String(pRows[i][13])
+      };
+    }
+  }
+  
+  var members = [];
+  var processedNames = {};
+  var preloadList = [];
+  
+  if (isSP) {
+    preloadList = getSPDoctorsForToday(targetSupSP, new Date());
+  } else {
+    var lRows = getCachedData(LIST_SS_ID, LIST_SHEET_NAME, 'CACHE_CEL_METABOLICA', 120);
+    var tGroup = String(targetGroup).trim().toUpperCase();
+    var currentGroup = '';
+    var seenPreload = {};
+    
+    if(lRows && lRows.length > 0) {
+      var dateRow = lRows[1];
+      var todayColIdx = -1;
+      var todayDate = new Date();
+      for (var c = 8; c <= 38; c++) {
+        if (isSameDay(dateRow[c], todayDate)) {
+          todayColIdx = c; break;
+        }
+      }
+      
+      for (var k = 1; k < lRows.length; k++) {
+        var rawGroup = String(lRows[k][0] || '').trim();
+        if (rawGroup) currentGroup = rawGroup;
+        
+        var nombre = String(lRows[k][3] || '').trim();
+        var g = currentGroup.toUpperCase();
+        var funcion = String(lRows[k][4] || '').trim();
+        
+        if (!nombre || isHeader(nombre) || g !== tGroup) continue;
+        if (funcion.toUpperCase().indexOf('SUPERVISOR') >= 0) continue;
+        if (seenPreload[nombre]) continue;
+        seenPreload[nombre] = true;
+        
+        var shift = '';
+        if (todayColIdx !== -1) {
+          shift = String(lRows[k][todayColIdx] || '').trim();
+        }
+        
+        preloadList.push({
+          nombre: nombre, grupo: currentGroup, funcion: funcion, horarioDia: shift, tipo: 'PLANILLA'
+        });
+      }
+    }
+  }
+
+  // ── APLICAR REASIGNACIONES TEMPORALES EN VISTA SUPERVISOR ──────────
+  var raDateStr = Utilities.formatDate(new Date(), 'GMT-6', 'yyyy-MM-dd');
+  var supervisorReassignments = getActiveReassignments(raDateStr);
+  var groupKeyNorm = isSP ? normalizeName(targetSupSP) : normalizeName(targetGroup);
+
+  // Excluir médicos reasignados FUERA de este grupo
+  preloadList = preloadList.filter(function(doc) {
+    if (!doc || !doc.nombre) return true; // FIX: guard null
+    var ra = supervisorReassignments[doc.nombre.toUpperCase()];
+    if (!ra) return true;
+    var originNorm = normalizeName(ra.fromGroup);
+    return originNorm !== groupKeyNorm;
+  });
+
+  // Incluir médicos reasignados HACIA este grupo
+  for (var raNombre in supervisorReassignments) {
+    var ra = supervisorReassignments[raNombre];
+    var destNorm = normalizeName(ra.toGroup);
+    if (destNorm !== groupKeyNorm) continue;
+    var alreadyIn = false;
+    for (var z = 0; z < preloadList.length; z++) {
+      if (preloadList[z] && preloadList[z].nombre && preloadList[z].nombre.toUpperCase() === raNombre) { alreadyIn = true; break; } // FIX: guard null
+    }
+    if (!alreadyIn) {
+      preloadList.push({
+        nombre: ra.nombre, grupo: ra.toGroup, funcion: ra.funcion || '',
+        horarioDia: ra.entrada + ' - ' + ra.salida, tipo: isSP ? 'SP' : 'PLANILLA',
+        movedFrom: ra.fromGroup
+      });
+    }
+  }
+  // ────────────────────────────────────────────────────────────────────
+
+  for (var k = 0; k < preloadList.length; k++) {
+    var doc = preloadList[k];
+    var nombre = doc.nombre;
+    processedNames[nombre] = true;
+    
+    if (approvedData[nombre]) {
+      var rec = approvedData[nombre];
+      var subGroup = normalizeName(rec.grupo);
+      var myGroup = normalizeName(isSP ? targetSupSP : targetGroup);
+      
+      if (!isSP) {
+        if (rec.tipo === 'SP' || (subGroup !== myGroup && subGroup.indexOf(myGroup) === -1)) continue;
+      }
+
+      members.push({
+        nombre: nombre, grupo: doc.grupo, funcion: doc.funcion, horarioDia: doc.horarioDia || '',
+        tipo: rec.tipo, categoria: rec.categoria, entrada: rec.entrada, salida: rec.salida,
+        inicioComida: rec.inicioComida, finComida: rec.finComida, descanso: rec.descanso,
+        asiento: rec.asiento, ubicacion: rec.ubicacion, isPending: false, isApproved: true
+      });
+    } else if (pendingData[nombre]) {
+      var rec = pendingData[nombre];
+      var subGroup = normalizeName(rec.grupo);
+      var myGroup = normalizeName(isSP ? targetSupSP : targetGroup);
+
+      if (!isSP) {
+        if (rec.tipo === 'SP' || (subGroup !== myGroup && subGroup.indexOf(myGroup) === -1)) continue;
+      }
+
+      members.push({
+        nombre: nombre, grupo: doc.grupo, funcion: rec.funcion || doc.funcion, horarioDia: doc.horarioDia || '',
+        tipo: rec.tipo, categoria: rec.categoria, entrada: rec.entrada, salida: rec.salida,
+        inicioComida: rec.inicioComida, finComida: rec.finComida, descanso: rec.descanso,
+        asiento: rec.asiento, ubicacion: rec.ubicacion, isPending: true, isApproved: false
+      });
+    } else {
+      members.push({
+        nombre: nombre, grupo: doc.grupo, funcion: doc.funcion, horarioDia: doc.horarioDia || '',
+        tipo: doc.tipo || targetTipo, isPending: false, isApproved: false 
+      });
+    }
+  }
+  
+  for (var nombre in pendingData) {
+    if (processedNames[nombre]) continue;
+    var rec = pendingData[nombre];
+    var isForMe = false;
+    
+    if (isSP) {
+      if (rec.tipo === 'SP' && normalizeName(rec.targetSup) === normalizeName(targetSupSP)) isForMe = true;
+    } else {
+      if (rec.tipo !== 'SP' && normalizeName(rec.grupo) === normalizeName(targetGroup)) isForMe = true;
+    }
+    
+    if (isForMe) {
+      processedNames[nombre] = true;
+      members.push({
+        nombre: nombre, grupo: rec.grupo, funcion: rec.funcion, horarioDia: '',
+        tipo: rec.tipo || targetTipo, categoria: rec.categoria, entrada: rec.entrada, salida: rec.salida,
+        inicioComida: rec.inicioComida, finComida: rec.finComida, descanso: rec.descanso,
+        asiento: rec.asiento, ubicacion: rec.ubicacion, isPending: true, isApproved: false
+      });
+    }
+  }
+  
+  for (var nombre in approvedData) {
+    if (processedNames[nombre]) continue;
+    var rec = approvedData[nombre];
+    var isForMe = false;
+    
+    if (isSP) {
+      var subGroup = normalizeName(rec.grupo);
+      var myGroup = normalizeName(targetSupSP);
+      if (rec.tipo === 'SP' && (subGroup === myGroup || subGroup === 'SP - ' + myGroup || subGroup.indexOf(myGroup) !== -1)) isForMe = true;
+    } else {
+      if (rec.tipo !== 'SP' && normalizeName(rec.grupo) === normalizeName(targetGroup)) isForMe = true;
+    }
+    
+    if (isForMe) {
+      processedNames[nombre] = true;
+      members.push({
+        nombre: nombre, grupo: rec.grupo, funcion: '', horarioDia: '',
+        tipo: rec.tipo || targetTipo, categoria: rec.categoria, entrada: rec.entrada, salida: rec.salida,
+        inicioComida: rec.inicioComida, finComida: rec.finComida, descanso: rec.descanso,
+        asiento: rec.asiento, ubicacion: rec.ubicacion, isPending: false, isApproved: true
+      });
+    }
+  }
+  
+  return members;
+}
+
+// Llama ambas modalidades si es necesario
+function getPendingMembers(u) {
+  var data = { planilla: null, sp: null };
+  if (u.isPlanilla) {
+    data.planilla = getPendingMembersList(u.grupo, u.nombre, false);
+  }
+  
+  var match = u.grupo ? String(u.grupo).match(/\d+/) : null;
+  var isPureSP = (u.funcion.toUpperCase().indexOf('SUPERVISOR SP') >= 0) || (match && parseInt(match[0], 10) >= 26);
+  if (u.isSPToday || isPureSP) {
+    data.sp = getPendingMembersList(u.grupo, u.nombre, true);
+  }
+  return data;
+}
+
+function checkBothSupervisorAttendance(nombre) {
+  return {
+    planilla: checkSupervisorAttendance(nombre, 'PLANILLA').registered,
+    sp: checkSupervisorAttendance(nombre, 'SP').registered
+  };
+}
+
+// ══════════════════════════════════════════
+// GUARDAR EN LOTE 
+// ══════════════════════════════════════════
+function saveBulk(records) {
+  for (var i = 0; i < records.length; i++) {
+    saveAttendance(records[i]);
+    try {
+      deletePendingRow(records[i].nombre, records[i].tipo);
+    } catch(e) {}
+  }
+  return 'Registros aprobados y guardados correctamente en la Base de Datos.';
+}
+
+// ══════════════════════════════════════════
+// SUPERVISOR PROPIA ASISTENCIA
+// ══════════════════════════════════════════
+function checkSupervisorAttendance(nombre, tipoTurno) {
+  var rows = fetchSheetDataWithRetry(SS_ID, 'Tabla_asistencia_supervisores');
+  if (!rows || rows.length === 0) return { registered: false };
+
+  var fechaHoy = hoy();
+  var tipoBuscado = (tipoTurno || 'PLANILLA').toUpperCase();
+
+  for (var i = 1; i < rows.length; i++) {
+    if (fechaCelda(rows[i][0]) === fechaHoy && String(rows[i][2]).trim() === nombre && String(rows[i][5]).trim().toUpperCase() === tipoBuscado) {
+      return { registered: true };
+    }
+  }
+  return { registered: false };
+}
+
+function saveSupervisorAttendance(rec) {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(15000)) throw new Error('El sistema tiene mucho tráfico. Por favor intenta de nuevo.');
+  try {
+    var ss = getSSWithRetry(SS_ID);
+    var sheet = ss.getSheetByName('Tabla_asistencia_supervisores');
+    if (!sheet) {
+      sheet = ss.insertSheet('Tabla_asistencia_supervisores');
+      sheet.appendRow(['Fecha','Grupo','Nombre','Funcion','Categoria','Tipo',
+        'Entrada','Salida','Inicio_Comida','Fin_Comida','Descanso','Ubicacion','Timestamp']);
+    }
+
+    var fechaHoy = hoy();
+    var rows = sheet.getDataRange().getValues();
+    var rowIdx = -1;
+    var tipoRec = String(rec.tipo).trim().toUpperCase();
+    
+    for (var i = 1; i < rows.length; i++) {
+      if (fechaCelda(rows[i][0]) === fechaHoy && String(rows[i][2]).trim() === rec.nombre && String(rows[i][5]).trim().toUpperCase() === tipoRec) {
+        rowIdx = i + 1; break;
+      }
+    }
+
+    var fila = [
+      fechaHoy, rec.grupo || '', rec.nombre || '', rec.funcion || '',
+      rec.categoria || 'PRESENTE', tipoRec, rec.entrada || '',
+      rec.salida || '', rec.inicioComida || '', rec.finComida || '',
+      rec.descanso || '', rec.ubicacion || '', new Date()
+    ];
+
+    if (rowIdx > 0) sheet.getRange(rowIdx, 1, 1, fila.length).setValues([fila]);
+    else sheet.appendRow(fila);
+    return 'OK';
+  } finally { lock.releaseLock(); }
+}
+
+// ══════════════════════════════════════════
+// REASIGNACIÓN TEMPORAL DE MÉDICOS
+// Almacena en PropertiesService y expira al
+// finalizar el turno del médico.
+// ══════════════════════════════════════════
+function saveTemporaryReassignment(rec) {
+  // rec = { nombre, fromGroup, toGroup, entrada, salida, date }
+  var props = PropertiesService.getScriptProperties();
+  var dateStr = rec.date || Utilities.formatDate(new Date(), 'GMT-6', 'yyyy-MM-dd');
+  var key = 'TEMP_RA_' + dateStr + '_' + rec.nombre.toUpperCase().replace(/\s+/g, '_');
+  rec.savedAt = new Date().getTime();
+  props.setProperty(key, JSON.stringify(rec));
+  return { ok: true };
+}
+
+function getActiveReassignments(dateStr) {
+  var props = PropertiesService.getScriptProperties();
+  var allProps = props.getProperties();
+  var prefix = 'TEMP_RA_' + (dateStr || Utilities.formatDate(new Date(), 'GMT-6', 'yyyy-MM-dd')) + '_';
+  var result = {};
+  var now = new Date();
+  var nowMin = now.getHours() * 60 + now.getMinutes();
+
+  for (var key in allProps) {
+    if (key.indexOf(prefix) !== 0) continue;
+    try {
+      var rec = JSON.parse(allProps[key]);
+      var salMin = toMin(rec.salida);
+      var entMin = toMin(rec.entrada);
+      var expired = false;
+      if (salMin >= 0 && entMin >= 0) {
+        // turno que cruza medianoche
+        if (salMin < entMin) {
+          if (nowMin > salMin && nowMin < entMin) expired = true;
+        } else {
+          if (nowMin > salMin) expired = true;
+        }
+      }
+      if (expired) {
+        props.deleteProperty(key); // limpieza automática
+      } else {
+        result[rec.nombre.toUpperCase()] = rec;
+      }
+    } catch(e) {}
+  }
+  return result;
+}
+
+function removeTemporaryReassignment(nombre) {
+  var props = PropertiesService.getScriptProperties();
+  var dateStr = Utilities.formatDate(new Date(), 'GMT-6', 'yyyy-MM-dd');
+  var key = 'TEMP_RA_' + dateStr + '_' + nombre.toUpperCase().replace(/\s+/g, '_');
+  props.deleteProperty(key);
+  return { ok: true };
+}
+
+// Retorna las reasignaciones activas cuyo grupo destino coincide con groupName
+// Usado por la notificación del supervisor al entrar
+function getReassignmentsForGroup(groupName) {
+  var dateStr = Utilities.formatDate(new Date(), 'GMT-6', 'yyyy-MM-dd');
+  var all = getActiveReassignments(dateStr);
+  var result = [];
+  var groupNorm = normalizeName(groupName);
+  for (var nombre in all) {
+    var r = all[nombre];
+    if (normalizeName(r.toGroup) === groupNorm) {
+      result.push(r);
+    }
+  }
+  return result;
+}
+
+// Retorna la reasignación activa de un médico específico (o null si no tiene)
+// Usado para el aviso al médico antes de su formulario de asistencia
+function getMyReassignment(nombre) {
+  var dateStr = Utilities.formatDate(new Date(), 'GMT-6', 'yyyy-MM-dd');
+  var all = getActiveReassignments(dateStr);
+  return all[nombre.toUpperCase()] || null;
+}
+
+// ══════════════════════════════════════════
+// REASIGNACIÓN TEMPORAL DE SUPERVISOR A GRUPO
+// Permite al Jefe de Turno asignar otro
+// supervisor a un grupo para el día.
+// ══════════════════════════════════════════
+function saveGroupSupervisorReassignment(rec) {
+  // rec = { grupo, newSupervisor, oldSupervisor, date }
+  var props = PropertiesService.getScriptProperties();
+  var dateStr = rec.date || Utilities.formatDate(new Date(), 'GMT-6', 'yyyy-MM-dd');
+  var key = 'TEMP_SUP_' + dateStr + '_' + String(rec.grupo).toUpperCase().replace(/\s+/g, '_');
+  props.setProperty(key, JSON.stringify(rec));
+  return { ok: true };
+}
+
+function getGroupSupervisorReassignments(dateStr) {
+  var props = PropertiesService.getScriptProperties();
+  var allProps = props.getProperties();
+  var prefix = 'TEMP_SUP_' + (dateStr || Utilities.formatDate(new Date(), 'GMT-6', 'yyyy-MM-dd')) + '_';
+  var result = {};
+  for (var key in allProps) {
+    if (key.indexOf(prefix) !== 0) continue;
+    try {
+      var rec = JSON.parse(allProps[key]);
+      result[String(rec.grupo).toUpperCase()] = rec;
+    } catch(e) {}
+  }
+  return result; // { 'GRUPO 1': { grupo, newSupervisor, oldSupervisor } }
+}
+
+function removeGroupSupervisorReassignment(grupo) {
+  var props = PropertiesService.getScriptProperties();
+  var dateStr = Utilities.formatDate(new Date(), 'GMT-6', 'yyyy-MM-dd');
+  var key = 'TEMP_SUP_' + dateStr + '_' + String(grupo).toUpperCase().replace(/\s+/g, '_');
+  props.deleteProperty(key);
+  return { ok: true };
+}
+
+// Devuelve lista de todos los supervisores de planilla para el autocompletado
+function getAllSupervisorsList() {
+  var lRows = getCachedData(LIST_SS_ID, LIST_SHEET_NAME, 'CACHE_CEL_METABOLICA', 120);
+  var result = [];
+  var seen = {};
+  for (var i = 1; i < lRows.length; i++) {
+    var nombre = String(lRows[i][3] || '').trim();
+    var func = String(lRows[i][4] || '').trim().toUpperCase();
+    if (!nombre || isHeader(nombre)) continue;
+    if (func.indexOf('SUPERVISOR') >= 0 && !seen[nombre]) {
+      seen[nombre] = true;
+      result.push({ nombre: nombre });
+    }
+  }
+  return result;
+}
+
+// ══════════════════════════════════════════
+// VISTA MAESTRA (JEFES DE TURNO)
+// ══════════════════════════════════════════
+function getMasterDashboardData(dateStr) {
+  var targetDate;
+  if (dateStr) {
+    var parts = dateStr.split('-');
+    targetDate = new Date(parseInt(parts[0]), parseInt(parts[1]) - 1, parseInt(parts[2]));
+  } else {
+    targetDate = new Date();
+  }
+  
+  var fechaTargetStr = Utilities.formatDate(targetDate, 'GMT-6', 'dd/MM/yyyy');
+  var groupsMap = {};
+  
+  // 1. CARGAR PROGRAMACIÓN PLANILLA
+  var lRows = getCachedData(LIST_SS_ID, LIST_SHEET_NAME, 'CACHE_CEL_METABOLICA', 120);
+  var validSupervisors = {};
+  var planillaSupervisorsByGroup = {};
+  
+  if (lRows && lRows.length > 0) {
+    var dateRow = lRows[1];
+    var planillaColIdx = -1;
+    for (var c = 8; c <= 38; c++) {
+      if (isSameDay(dateRow[c], targetDate)) {
+        planillaColIdx = c; break;
+      }
+    }
+    
+    var currentGroup = '';
+    for (var i = 1; i < lRows.length; i++) {
+      var rawGroup = String(lRows[i][0] || '').trim();
+      if (rawGroup) currentGroup = rawGroup;
+      
+      var nombre = String(lRows[i][3] || '').trim();
+      var func = String(lRows[i][4] || '').trim().toUpperCase();
+      if (!nombre || isHeader(nombre)) continue;
+      
+      if (func.indexOf('SUPERVISOR') >= 0) {
+        validSupervisors[normalizeName(nombre)] = true;
+        if (currentGroup.toUpperCase().indexOf('GRUPO') === 0) {
+          planillaSupervisorsByGroup[currentGroup.toUpperCase()] = nombre;
+        }
+      }
+      
+      if (func.indexOf('SUPERVISOR') >= 0 || func.indexOf('REFERENTE') >= 0 || func.indexOf('COLABORADOR') >= 0) continue;
+      
+      if (planillaColIdx !== -1) {
+        var hUpper = String(lRows[i][planillaColIdx] || '').trim().toUpperCase();
+        var isAbsent = (hUpper === 'LIBRE' || hUpper === 'VACACIONES' || hUpper === 'RENUNCIA' || hUpper === 'INCAPACIDAD' || !hUpper);
+        
+        if (!isAbsent) {
+          var g = currentGroup || 'Sin Grupo';
+          if (!groupsMap[g]) groupsMap[g] = { nombre: g, total: 0, pending: 0, cats: {}, doctors: [] };
+          groupsMap[g].total++;
+          groupsMap[g].pending++;
+          groupsMap[g].doctors.push({ nombre: nombre, status: 'PENDIENTE', shift: hUpper });
+        }
+      }
+    }
+  }
+  
+  // 2. CARGAR PROGRAMACIÓN SP
+  var spRows = getCachedData(LIST_SS_ID, SP_SHEET_NAME, 'CACHE_SP_SHEET', 120);
+  if (spRows && spRows.length > 0) {
+    var spDateRowIdx = -1;
+    var spColIdx = -1;
+    
+    var maxRowsToSearch = Math.min(spRows.length, 30);
+    for (var r = 0; r < maxRowsToSearch; r++) {
+      for (var c = 1; c < spRows[r].length; c++) {
+        if (isSameDay(spRows[r][c], targetDate)) {
+          spDateRowIdx = r; spColIdx = c; break;
+        }
+      }
+      if (spDateRowIdx !== -1) break;
+    }
+    
+    if (spColIdx !== -1) {
+      var currentSup = '';
+      for (var r = spDateRowIdx + 1; r < spRows.length; r++) {
+        var rawSup = String(spRows[r][0] || '').trim();
+        if (rawSup && !isHeader(rawSup)) currentSup = rawSup;
+        
+        var supNorm = normalizeName(currentSup);
+        if (!currentSup || !validSupervisors[supNorm]) continue;
+        
+        var g = 'SP - ' + currentSup;
+        var content = String(spRows[r][spColIdx] || '').trim();
+        if (content) {
+          var lines = content.split('\n');
+          for (var l = 0; l < lines.length; l++) {
+            var line = lines[l].trim();
+            if (!line) continue;
+            
+            var docName = line;
+            var shift = "";
+            
+            var firstParen = docName.lastIndexOf('(');
+            var lastParen = docName.lastIndexOf(')');
+            if (firstParen !== -1 && lastParen > firstParen) {
+              shift = docName.substring(firstParen + 1, lastParen).trim();
+              docName = docName.substring(0, firstParen).trim();
+            }
+            
+            docName = docName.replace(/^[\d\.\*\s]+/, '');
+            var dashIdx = docName.indexOf(' - ');
+            if (dashIdx !== -1) {
+              var possibleCode = docName.substring(0, dashIdx).trim();
+              if (possibleCode.indexOf(' ') === -1 && possibleCode.length <= 12) {
+                docName = docName.substring(dashIdx + 3).trim();
+              }
+            }
+            
+            docName = docName.replace(/^[-–—]\s*/, '').trim();
+            
+            if (docName && !isHeader(docName)) {
+              if (!groupsMap[g]) groupsMap[g] = { nombre: g, total: 0, pending: 0, cats: {}, doctors: [] };
+              groupsMap[g].total++;
+              groupsMap[g].pending++;
+              groupsMap[g].doctors.push({ nombre: docName, status: 'PENDIENTE', shift: shift });
+            }
+          }
+        }
+      }
+    }
+  }
+  
+  // 3. CRUZAR CON ASISTENCIA
+  var attendanceRecords = {};
+
+  var pRowsData = fetchSheetDataWithRetry(SS_ID, 'Asistencia_Pendiente');
+  if (pRowsData && pRowsData.length > 0) {
+    for (var j = 1; j < pRowsData.length; j++) {
+      if (fechaCelda(pRowsData[j][0]) === fechaTargetStr) {
+        var nombreA = String(pRowsData[j][3] || '').trim();
+        var tipo = String(pRowsData[j][6] || '').trim().toUpperCase();
+        var key = nombreA + '_' + tipo; 
+        
+        var originalCat = String(pRowsData[j][5] || '').trim() || 'PRESENTE';
+        var cat = originalCat === 'PERMUTA' ? 'PERMUTA (Pdte. revisión)' : 'LLENADO (Pdte. revisión)';
+        
+        var entrada = String(pRowsData[j][7] || '');
+        var salida = String(pRowsData[j][8] || '');
+        var gA = String(pRowsData[j][1] || '').trim() || 'Sin Grupo';
+        var sup = String(pRowsData[j][2] || '').trim();
+        var ubi = String(pRowsData[j][13] || '').trim();
+
+        var resolvedGroup = gA;
+        if (tipo === 'SP') resolvedGroup = sup ? 'SP - ' + sup : 'SP - ' + gA;
+
+        attendanceRecords[key] = {
+          nombre: nombreA,
+          tipo: tipo,
+          cat: cat,
+          shift: entrada && salida ? entrada + '-' + salida : '',
+          gA: resolvedGroup,
+          ubicacion: ubi
+        };
+      }
+    }
+  }
+
+  var aRowsData = fetchSheetDataWithRetry(SS_ID, 'Tabla_asistencia');
+  if (aRowsData && aRowsData.length > 0) {
+    for (var j = 1; j < aRowsData.length; j++) {
+      if (fechaCelda(aRowsData[j][0]) === fechaTargetStr) {
+        var nombreA = String(aRowsData[j][2] || '').trim();
+        var tipo = String(aRowsData[j][5] || '').trim().toUpperCase();
+        var key = nombreA + '_' + tipo;
+
+        var cat = String(aRowsData[j][4] || '').trim() || 'PRESENTE';
+        var entrada = String(aRowsData[j][6] || '');
+        var salida = String(aRowsData[j][7] || '');
+        var gA = String(aRowsData[j][1] || '').trim() || 'Sin Grupo';
+        var ubi = String(aRowsData[j][11] || '').trim();
+
+        attendanceRecords[key] = {
+          nombre: nombreA,
+          tipo: tipo,
+          cat: cat,
+          shift: entrada && salida ? entrada + '-' + salida : '',
+          gA: tipo === 'SP' ? 'SP - ' + gA : gA,
+          ubicacion: ubi
+        };
+      }
+    }
+  }
+
+  for (var key in attendanceRecords) {
+    var rec = attendanceRecords[key];
+    var nombreA = rec.nombre;
+    var cat = rec.cat;
+
+    var foundGroupKey = null;
+    var foundDoc = null;
+
+    for (var gKey in groupsMap) {
+      var isGroupSP = gKey.toUpperCase().indexOf('SP') === 0;
+      var isRecSP = rec.tipo === 'SP';
+      
+      if (isGroupSP === isRecSP) {
+         for (var k = 0; k < groupsMap[gKey].doctors.length; k++) {
+            if (groupsMap[gKey].doctors[k].nombre === nombreA) {
+              foundGroupKey = gKey;
+              foundDoc = groupsMap[gKey].doctors[k];
+              break;
+            }
+         }
+      }
+      if (foundDoc) break;
+    }
+
+    if (foundDoc) {
+      if (foundDoc.status === 'PENDIENTE') {
+        groupsMap[foundGroupKey].pending--;
+        foundDoc.status = cat; 
+      }
+      groupsMap[foundGroupKey].cats[cat] = (groupsMap[foundGroupKey].cats[cat] || 0) + 1;
+      foundDoc.ubicacion = rec.ubicacion;
+    } else {
+      var finalGroup = rec.gA;
+      if (!groupsMap[finalGroup]) {
+        groupsMap[finalGroup] = { nombre: finalGroup, total: 0, pending: 0, cats: {}, doctors: [] };
+      }
+      groupsMap[finalGroup].total++;
+      groupsMap[finalGroup].cats[cat] = (groupsMap[finalGroup].cats[cat] || 0) + 1;
+      groupsMap[finalGroup].doctors.push({ nombre: nombreA, status: cat, shift: rec.shift, ubicacion: rec.ubicacion });
+    }
+  }
+  
+  // ── APLICAR REASIGNACIONES TEMPORALES ──────────────────────────────
+  var reDate = dateStr || Utilities.formatDate(new Date(), 'GMT-6', 'yyyy-MM-dd');
+  var reassignments = getActiveReassignments(reDate);
+  for (var rNombre in reassignments) {
+    var r = reassignments[rNombre];
+    var fromKey = r.fromGroup;
+    var toKey = r.toGroup;
+    if (!fromKey || !toKey || fromKey === toKey) continue;
+
+    // Buscar al médico en el grupo origen (comparación flexible)
+    var fromKeyFound = null;
+    for (var gk in groupsMap) {
+      var gkNorm = gk.toUpperCase().replace(/\s+-\s+.*/, '').trim(); // quita el sufijo de supervisor
+      if (gkNorm === fromKey.toUpperCase().trim()) { fromKeyFound = gk; break; }
+    }
+    var toKeyFound = null;
+    for (var gk in groupsMap) {
+      var gkNorm = gk.toUpperCase().replace(/\s+-\s+.*/, '').trim();
+      if (gkNorm === toKey.toUpperCase().trim()) { toKeyFound = gk; break; }
+    }
+    if (!fromKeyFound) continue;
+
+    var docIdx = -1;
+    for (var k = 0; k < groupsMap[fromKeyFound].doctors.length; k++) {
+      if (groupsMap[fromKeyFound].doctors[k].nombre.toUpperCase() === rNombre) { docIdx = k; break; }
+    }
+    if (docIdx === -1) continue;
+
+    var docObj = groupsMap[fromKeyFound].doctors.splice(docIdx, 1)[0];
+    groupsMap[fromKeyFound].total--;
+    if (docObj.status === 'PENDIENTE') {
+      groupsMap[fromKeyFound].pending = Math.max(0, groupsMap[fromKeyFound].pending - 1);
+    } else {
+      var oldCat = docObj.status;
+      if (groupsMap[fromKeyFound].cats[oldCat]) {
+        groupsMap[fromKeyFound].cats[oldCat] = Math.max(0, groupsMap[fromKeyFound].cats[oldCat] - 1);
+      }
+    }
+
+    docObj.movedFrom = fromKey;
+    docObj.movedFromDisplay = fromKeyFound;
+    if (!toKeyFound) {
+      groupsMap[toKey] = { nombre: toKey, total: 0, pending: 0, cats: {}, doctors: [] };
+      toKeyFound = toKey;
+    }
+    groupsMap[toKeyFound].total++;
+    if (docObj.status === 'PENDIENTE') {
+      groupsMap[toKeyFound].pending++;
+    } else {
+      groupsMap[toKeyFound].cats[docObj.status] = (groupsMap[toKeyFound].cats[docObj.status] || 0) + 1;
+    }
+    groupsMap[toKeyFound].doctors.push(docObj);
+  }
+  // ────────────────────────────────────────────────────────────────────
+
+  var result = [];
+  // Cargar reasignaciones de supervisor para mostrar override en nombre del grupo
+  var supReassignmentsMap = getGroupSupervisorReassignments(reDate);
+  for (var key in groupsMap) {
+    if (groupsMap[key].total > 0) {
+      var isSPKey = key.toUpperCase().indexOf('SP - ') === 0;
+      // Para SP: base = 'SP'. Para Planilla: quitar sufijo de supervisor si lo tiene.
+      var grupoBaseKey = isSPKey ? 'SP' : key.toUpperCase().replace(/\s+-\s+.*/, '').trim();
+      var originalSup = '';
+      if (isSPKey) {
+        // Para SP: el supervisor está en el nombre de la clave ("SP - Nombre Supervisor")
+        originalSup = key.substring('SP - '.length).trim();
+      } else {
+        originalSup = planillaSupervisorsByGroup[key.toUpperCase()] || planillaSupervisorsByGroup[grupoBaseKey] || '';
+      }
+      
+      var supOverrideRec = supReassignmentsMap[grupoBaseKey] || supReassignmentsMap[key.toUpperCase()];
+      var overrideSup = supOverrideRec ? supOverrideRec.newSupervisor : '';
+      groupsMap[key].supervisor = originalSup;
+      groupsMap[key].supervisorOverride = overrideSup;
+      groupsMap[key].grupoBase = isSPKey ? 'SP' : grupoBaseKey; // Frontend usará 'SP' para todos
+      if (!isSPKey && key.toUpperCase().indexOf('GRUPO') === 0) {
+        var displaySup = overrideSup || originalSup;
+        groupsMap[key].nombre = displaySup ? key + ' - ' + displaySup : key;
+      }
+      result.push(groupsMap[key]);
+
+    }
+  }
+  
+  result.sort(function(a, b) {
+    var isAGrupo = a.nombre.toUpperCase().indexOf('GRUPO') === 0;
+    var isBGrupo = b.nombre.toUpperCase().indexOf('GRUPO') === 0;
+    if (isAGrupo && !isBGrupo) return -1;
+    if (!isAGrupo && isBGrupo) return 1;
+    if (isAGrupo && isBGrupo) {
+      var matchA = a.nombre.match(/\d+/);
+      var matchB = b.nombre.match(/\d+/);
+      var numA = matchA ? parseInt(matchA[0]) : 0;
+      var numB = matchB ? parseInt(matchB[0]) : 0;
+      return numA - numB;
+    }
+    if (a.nombre < b.nombre) return -1;
+    if (a.nombre > b.nombre) return 1;
+    return 0;
+  });
+  
+  return result;
+}
+
+// ══════════════════════════════════════════
+// UTILIDADES DE TIEMPO
+// ══════════════════════════════════════════
+function toMin(timeStr) {
+  if (!timeStr) return -1;
+  var s = String(timeStr).trim();
+  if (!s || s === '--') return -1;
+  var parts = s.split(' ');
+  var hm    = parts[0].split(':');
+  var h = parseInt(hm[0] || 0);
+  var m = parseInt(hm[1] || 0);
+  var p = (parts[1] || 'AM').toUpperCase();
+  if (p === 'PM' && h !== 12) h += 12;
+  if (p === 'AM' && h === 12) h = 0;
+  return h * 60 + m;
+}
+
+function minToTime(min) {
+  var h = Math.floor(min / 60);
+  var m = min % 60;
+  var p = h >= 12 ? 'PM' : 'AM';
+  var h12 = h > 12 ? h - 12 : (h === 0 ? 12 : h);
+  return h12 + ':' + (m === 0 ? '00' : '30') + ' ' + p;
+}
+
+// ══════════════════════════════════════════
+// PERMUTAS: OBTENER GRUPOS Y MÉDICOS ACTIVOS
+// ══════════════════════════════════════════
+function getActiveGroupsForPermuta(mode) {
+  var targetDate = new Date();
+  
+  if (mode === 'PLANILLA') {
+    var activeGroups = {};
+    var lRows = getCachedData(LIST_SS_ID, LIST_SHEET_NAME, 'CACHE_CEL_METABOLICA', 120);
+    
+    if(lRows && lRows.length > 0) {
+      var dateRow = lRows[1];
+      var todayColIdx = -1;
+      for (var c = 8; c <= 38; c++) {
+        if (isSameDay(dateRow[c], targetDate)) { todayColIdx = c; break; }
+      }
+      if (todayColIdx !== -1) {
+        var currentGroup = '';
+        for (var i = 1; i < lRows.length; i++) {
+          var rawGroup = String(lRows[i][0] || '').trim();
+          if (rawGroup) currentGroup = rawGroup;
+          
+          var nombre = String(lRows[i][3] || '').trim();
+          if (!nombre || isHeader(nombre)) continue;
+          
+          var func = String(lRows[i][4] || '').trim().toUpperCase();
+          if (func.indexOf('SUPERVISOR') >= 0 || func.indexOf('REFERENTE') >= 0 || func.indexOf('COLABORADOR') >= 0) continue;
+          
+          var shift = String(lRows[i][todayColIdx] || '').trim().toUpperCase();
+          var isAbsent = (shift === 'LIBRE' || shift === 'VACACIONES' || shift === 'RENUNCIA' || shift === 'INCAPACIDAD' || shift === '');
+          if (!isAbsent) {
+            activeGroups[currentGroup.toUpperCase()] = true;
+          }
+        }
+      }
+    }
+    
+    var configGroups = getGroupsConfig();
+    var result = [];
+    configGroups.forEach(function(g) {
+      if (activeGroups[g.nombre.toUpperCase()]) {
+        result.push(g);
+      }
+    });
+    return result;
+
+  } else {
+    return getSPSupervisors();
+  }
+}
+
+function getDoctorsForPermuta(groupName, mode) {
+  var targetDate = new Date();
+  var doctors = [];
+
+  if (mode === 'PLANILLA') {
+    var lRows = getCachedData(LIST_SS_ID, LIST_SHEET_NAME, 'CACHE_CEL_METABOLICA', 120);
+    if(lRows && lRows.length > 0) {
+      var dateRow = lRows[1];
+      var todayColIdx = -1;
+      for (var c = 8; c <= 38; c++) {
+        if (isSameDay(dateRow[c], targetDate)) { todayColIdx = c; break; }
+      }
+      if (todayColIdx !== -1) {
+        var currentGroup = '';
+        for (var i = 1; i < lRows.length; i++) {
+          var rawGroup = String(lRows[i][0] || '').trim();
+          if (rawGroup) currentGroup = rawGroup;
+          if (currentGroup.toUpperCase() !== groupName.toUpperCase()) continue;
+
+          var nombre = String(lRows[i][3] || '').trim();
+          var func = String(lRows[i][4] || '').trim().toUpperCase();
+          if (!nombre || isHeader(nombre)) continue;
+          if (func.indexOf('SUPERVISOR') >= 0 || func.indexOf('REFERENTE') >= 0 || func.indexOf('COLABORADOR') >= 0) continue;
+
+          var shift = String(lRows[i][todayColIdx] || '').trim().toUpperCase();
+          var isAbsent = (shift === 'LIBRE' || shift === 'VACACIONES' || shift === 'RENUNCIA' || shift === 'INCAPACIDAD' || shift === '');
+          if (!isAbsent) {
+             doctors.push({ nombre: nombre, funcion: func, shift: shift });
+          }
+        }
+      }
+    }
+  } else {
+    var spDocs = getSPDoctorsForToday(groupName, targetDate);
+    spDocs.forEach(function(d) {
+      doctors.push({ nombre: d.nombre, funcion: d.funcion, shift: d.horarioDia });
+    });
+  }
+  
+  doctors.sort(function(a, b) {
+    if (a.nombre < b.nombre) return -1;
+    if (a.nombre > b.nombre) return 1;
+    return 0;
+  });
+  
+  return doctors;
+}
+
+function onOpen() {
+  SpreadsheetApp.getUi()
+    .createMenu('📊 Asistencia')
+    .addItem('🔄 Generar Reporte de Capacidad', 'setupCapacidadInstalada')
+    .addToUi();
+}
+
+function setupCapacidadInstalada() {
+  var ss = SpreadsheetApp.openById(SS_ID);
+  var sheetName = 'Capacidad_Instalada';
+  var cap = ss.getSheetByName(sheetName);
+
+  var times = [];
+  for (var m = 420; m <= 1380; m += 30) times.push(minToTime(m));
+  var headers = ['Fecha y Hora'].concat(times);
+
+  if (cap) {
+    var a1 = cap.getRange(1, 1).getValue();
+    if (a1 === 'CAPACIDAD INSTALADA  (se actualiza automáticamente)') {
+      ss.deleteSheet(cap);
+      cap = null;
+    }
+  }
+
+  if (!cap) {
+    cap = ss.insertSheet(sheetName);
+  }
+
+  if (cap.getLastRow() === 0) {
+    cap.appendRow(headers);
+    cap.getRange(1, 1, 1, headers.length).setFontWeight('bold').setBackground('#312e81').setFontColor('#e2e8f0').setHorizontalAlignment('center');
+    cap.setFrozenRows(1);
+    cap.setColumnWidth(1, 150);
+    for (var c = 2; c <= headers.length; c++) {
+      cap.setColumnWidth(c, 70);
+    }
+  }
+
+  var asistSheet = ss.getSheetByName('Tabla_asistencia');
+  if (!asistSheet) {
+    SpreadsheetApp.getUi().alert('No hay datos de asistencia.');
+    return;
+  }
+
+  var data = asistSheet.getDataRange().getValues();
+  var fechaHoy = hoy();
+  
+  var rowData = [new Date()]; 
+  
+  for (var i = 0; i < times.length; i++) {
+    var slotMin = toMin(times[i]);
+    var count = 0;
+    
+    for (var r = 1; r < data.length; r++) {
+      var row = data[r];
+      if (fechaCelda(row[0]) !== fechaHoy) continue;
+      if (String(row[4]).trim() !== 'PRESENTE') continue;
+      
+      var ent = toMin(row[6]);
+      var sal = toMin(row[7]);
+      if (ent < 0 || sal < 0) continue;
+      
+      if (ent <= slotMin && sal > slotMin) {
+        var ls = toMin(row[8]);
+        var le = toMin(row[9]);
+        var brk = toMin(row[10]);
+        
+        var enAlmuerzo = (ls >= 0 && le >= 0 && ls <= slotMin && le > slotMin);
+        var enDescanso = (brk >= 0 && brk === slotMin);
+        
+        if (!enAlmuerzo && !enDescanso) {
+          count++;
+        }
+      }
+    }
+    rowData.push(count);
+  }
+  
+  cap.appendRow(rowData);
+  
+  var lastRow = cap.getLastRow();
+  cap.getRange(lastRow, 1).setNumberFormat('dd/MM/yyyy HH:mm:ss');
+  cap.getRange(lastRow, 2, 1, times.length).setHorizontalAlignment('center');
+  
+  var rules = [];
+  var range = cap.getRange(2, 2, Math.max(1000, lastRow), times.length);
+  rules.push(SpreadsheetApp.newConditionalFormatRule().whenNumberEqualTo(0).setBackground('#fecaca').setFontColor('#991b1b').setRanges([range]).build());
+  rules.push(SpreadsheetApp.newConditionalFormatRule().whenNumberBetween(1, 2).setBackground('#fef08a').setFontColor('#854d0e').setRanges([range]).build());
+  rules.push(SpreadsheetApp.newConditionalFormatRule().whenNumberGreaterThanOrEqualTo(3).setBackground('#bbf7d0').setFontColor('#166534').setRanges([range]).build());
+  cap.setConditionalFormatRules(rules);
+  
+  SpreadsheetApp.flush();
+  SpreadsheetApp.getUi().alert('✅ Reporte generado exitosamente.\n\nSe ha agregado una nueva fila con la capacidad actual en la hoja "Capacidad_Instalada".');
+}

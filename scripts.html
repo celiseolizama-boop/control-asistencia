@@ -1,0 +1,1865 @@
+<script>
+'use strict';
+var U = null; // usuario actual
+
+/* ════════ UTILIDADES ════════════════════════════════ */
+function $(id) { return document.getElementById(id); }
+
+function loader(show) {
+  $('loader').classList.toggle('hidden', !show);
+  var b = $('btn-login');
+  if (b) b.disabled = show;
+}
+
+function timeOpts(sel) {
+  var h, m, p, v, s = '';
+  var periods = ['AM','PM'];
+  for (var pi = 0; pi < 2; pi++) {
+    p = periods[pi];
+    for (h = 1; h <= 12; h++) {
+      for (m = 0; m <= 30; m += 30) {
+        v = h + ':' + (m === 0 ? '00' : '30') + ' ' + p;
+        s += '<option value="' + v + '"' + (v === sel ? ' selected' : '') + '>' + v + '</option>';
+      }
+    }
+  }
+  return s;
+}
+
+function parseHour(str) {
+  if (!str) return null;
+  var p = str.split(' '), hm = p[0].split(':');
+  var h = +hm[0], m = +hm[1];
+  if (p[1] === 'PM' && h !== 12) h += 12;
+  if (p[1] === 'AM' && h === 12) h = 0;
+  var d = new Date(); d.setHours(h, m, 0, 0);
+  return d;
+}
+
+function addOneHour(str) {
+  if (!str) return '';
+  var p = str.split(' '), hm = p[0].split(':');
+  var h = parseInt(hm[0], 10), m = hm[1];
+  h += 1;
+  if (h === 12) {
+    p[1] = p[1] === 'AM' ? 'PM' : 'AM';
+  } else if (h === 13) {
+    h = 1;
+  }
+  return h + ':' + m + ' ' + p[1];
+}
+
+function toMin(timeStr) {
+  if (!timeStr) return -1;
+  var s = String(timeStr).trim();
+  if (!s || s === '--') return -1;
+  var parts = s.split(' ');
+  if (parts.length < 2) return -1;
+  var hm    = parts[0].split(':');
+  var h = parseInt(hm[0] || 0, 10);
+  var m = parseInt(hm[1] || 0, 10);
+  var p = (parts[1] || 'AM').toUpperCase();
+  if (p === 'PM' && h !== 12) h += 12;
+  if (p === 'AM' && h === 12) h = 0;
+  return h * 60 + m;
+}
+
+function checkIsSP(u) {
+  if (!u) return false;
+  if (u.funcion && u.funcion.toUpperCase().indexOf('SUPERVISOR SP') >= 0) return true;
+  if (u.grupo) {
+    var match = String(u.grupo).match(/\d+/);
+    if (match && parseInt(match[0], 10) >= 26) return true;
+  }
+  return false;
+}
+
+function minToTime(min) {
+  var d = min % (24 * 60);
+  if (d < 0) d += 24 * 60;
+  var h = Math.floor(d / 60);
+  var m = d % 60;
+  var p = h >= 12 ? 'PM' : 'AM';
+  var h12 = h > 12 ? h - 12 : (h === 0 ? 12 : h);
+  return h12 + ':' + (m === 0 ? '00' : '30') + ' ' + p;
+}
+
+function timeOptsRange(startStr, endStr, sel, isLunch) {
+  if (!startStr || !endStr) return timeOpts(sel);
+  var start = toMin(startStr);
+  var end = toMin(endStr);
+  if (start < 0 || end < 0) return timeOpts(sel);
+
+  if (end <= start) end += 24 * 60;
+  
+  var maxSelectable = isLunch ? end - 60 : end - 30;
+  var s = '';
+  for (var m = start; m <= maxSelectable; m += 30) {
+    var v = minToTime(m);
+    s += '<option value="' + v + '"' + (v === sel ? ' selected' : '') + '>' + v + '</option>';
+  }
+  return s;
+}
+
+function safeName(nombre) {
+  return nombre.replace(/\s+/g,'_').replace(/[^a-zA-Z0-9_]/g,'');
+}
+
+/* ════════ LOGIN ═════════════════════════════════════ */
+// Global State
+var Context = { mode: '', group: '', spSup: '' };
+
+function startPlanillaLogin() {
+  Context.mode = 'PLANILLA';
+  Context.group = ''; 
+  openLoginModal('Identif\u00edcate (Planilla)');
+}
+
+function showPlanillaGroups() {
+  if (!Context.isPermutaFlow) {
+    $('home-view').classList.add('hidden');
+    Context.mode = 'PLANILLA';
+    if($('groups-title')) $('groups-title').textContent = 'Selecciona tu Grupo';
+  }
+  
+  loader(true);
+  google.script.run
+    .withSuccessHandler(function(groups) {
+      loader(false);
+      var grid = $('groups-grid');
+      grid.innerHTML = '';
+      groups.forEach(function(g) {
+        var bgImg = g.image ? 'url(' + g.image + ')' : 'linear-gradient(135deg, #1e293b, #334155)';
+        var card = document.createElement('div');
+        card.style.background = bgImg;
+        card.style.backgroundSize = 'cover';
+        card.style.backgroundPosition = 'center';
+        card.style.borderRadius = '12px';
+        card.style.padding = '30px 15px';
+        card.style.textAlign = 'center';
+        card.style.cursor = 'pointer';
+        card.style.color = '#fff';
+        card.style.textShadow = '0 2px 4px rgba(0,0,0,0.8)';
+        card.style.boxShadow = '0 4px 6px rgba(0,0,0,0.3)';
+        card.style.border = '1px solid #475569';
+        card.innerHTML = '<h3 style="margin:0;font-size:1.4rem;">' + g.nombre + '</h3>' + 
+                         (g.supervisor ? '<p style="margin-top:5px;font-size:0.9rem;">' + g.supervisor + '</p>' : '');
+        card.onclick = function() {
+          if (Context.isPermutaFlow) {
+            Context.permutaTargetGroup = g.nombre;
+            promptPermutaMedico();
+          } else {
+            Context.group = g.nombre;
+            openLoginModal('Identifícate en ' + g.nombre);
+          }
+        };
+        grid.appendChild(card);
+      });
+      $('groups-view').classList.remove('hidden');
+    })
+    .withFailureHandler(onErr)
+    .getGroupsConfig();
+}
+
+function showSPSupervisors() {
+  $('home-view').classList.add('hidden');
+  Context.mode = 'SP';
+  
+  loader(true);
+  google.script.run
+    .withSuccessHandler(function(sups) {
+      loader(false);
+      var grid = $('sp-grid');
+      grid.innerHTML = '';
+      sups.forEach(function(s) {
+        var card = document.createElement('div');
+        card.style.background = 'linear-gradient(135deg, #4c1d95, #6d28d9)';
+        card.style.borderRadius = '12px';
+        card.style.padding = '30px 15px';
+        card.style.textAlign = 'center';
+        card.style.cursor = 'pointer';
+        card.style.color = '#fff';
+        card.style.boxShadow = '0 4px 6px rgba(0,0,0,0.3)';
+        card.innerHTML = '<h3 style="margin:0;font-size:1.2rem;">' + s.nombre + '</h3><p style="margin-top:5px;font-size:0.8rem;color:#ddd;">Supervisor SP</p>';
+        card.onclick = function() {
+          Context.spSup = s.nombre;
+          openLoginModal('Asistencia SP con ' + s.nombre);
+        };
+        grid.appendChild(card);
+      });
+      $('sp-view').classList.remove('hidden');
+    })
+    .withFailureHandler(onErr)
+    .getSPSupervisors();
+}
+
+function goHome() {
+  $('groups-view').classList.add('hidden');
+  $('sp-view').classList.add('hidden');
+  $('login-view').classList.add('hidden');
+  $('home-view').classList.remove('hidden');
+}
+
+function openLoginModal(title) {
+  $('home-view').classList.add('hidden');
+  $('groups-view').classList.add('hidden');
+  $('sp-view').classList.add('hidden');
+  $('login-subtitle').textContent = title;
+  $('login-view').classList.remove('hidden');
+}
+
+function closeLogin() {
+  $('login-view').classList.add('hidden');
+  if (Context.mode === 'PLANILLA') $('home-view').classList.remove('hidden');
+  else if (Context.mode === 'SP') $('sp-view').classList.remove('hidden');
+  else $('home-view').classList.remove('hidden');
+}
+
+function showAdminLogin() {
+  Context.mode = 'ADMIN';
+  openLoginModal('Acceso Administrativo');
+}
+
+/* ═══════════════════════════════════════════════════ */
+
+function handleLogin() {
+  var val = $('username').value.trim();
+  if (!val) return;
+  $('login-error').textContent = '';
+  loader(true);
+  google.script.run
+    .withSuccessHandler(function(u) {
+      loader(false);
+      if (!u.ok) { $('login-error').textContent = u.msg; return; }
+      
+      if (Context.mode === 'ADMIN' && !u.esJefe && !u.esSupervisor) {
+         $('login-error').textContent = 'No tienes permisos de administrador.';
+         return;
+      }
+      
+      U = u;
+      if (Context.mode === 'PLANILLA' && Context.group) U.grupo = Context.group;
+      if (Context.mode === 'SP') { U.targetSupervisor = Context.spSup; U.tipo = 'SP'; }
+      
+      $('login-view').classList.add('hidden');
+      
+      if (u.esJefe && Context.mode === 'ADMIN') {
+        $('user-info-master').textContent = u.nombre + ' | ' + u.funcion;
+        $('master-view').classList.remove('hidden');
+        loadMaster();
+      } else if (u.esSupervisor && Context.mode === 'ADMIN') {
+        // BUG 2 FIX: usar isSPToday para mostrar label correcto
+        if (u.isPlanilla && u.isSPToday) {
+          u.currentViewSP = false;
+        } else if (u.isSPToday || (u.grupo && parseInt(String(u.grupo).match(/\d+/) ? String(u.grupo).match(/\d+/)[0] : '0', 10) >= 26)) {
+          u.currentViewSP = true;
+        } else {
+          u.currentViewSP = false;
+        }
+        $('user-info-sup').textContent = u.nombre + ' | ' + (u.currentViewSP ? 'SP' : u.grupo);
+        $('supervisor-view').classList.remove('hidden');
+        loadSupervisor();
+        // Verificar si el Jefe de Turno movió algún médico a este grupo
+        checkSupervisorReassignmentNotif(u.grupo, u.nombre);
+      } else {
+        $('user-info-doc').textContent = u.nombre + (Context.mode === 'SP' ? ' | SP: ' + Context.spSup : ' | ' + U.grupo);
+        $('doctor-view').classList.remove('hidden');
+        // BUG 1 FIX: pasar tipoTurno para que filtre PLANILLA vs SP correctamente
+        var tipoReq = Context.mode === 'SP' ? 'SP' : 'PLANILLA';
+        loader(true);
+        google.script.run
+          .withSuccessHandler(function(rec) {
+            loader(false);
+            if (rec.registered) {
+              var salida = parseHour(rec.salida);
+              if (salida && new Date() < salida) { showConfirmed(rec); return; }
+            }
+            // Verificar si el médico fue reasignado temporalmente
+            checkDoctorReassignmentNotif(function() { buildForm(); });
+          })
+          .withFailureHandler(onErr)
+          .checkAttendance(u.nombre, tipoReq);
+      }
+    })
+    .withFailureHandler(onErr)
+    .loginUser(val);
+}
+
+// BUG 4 FIX: aceptar tipoReq para establecer Context.mode antes de buildForm
+function openSupAttendance(tipoReq) {
+  $('supervisor-view').classList.add('hidden');
+  Context.mode = tipoReq || 'PLANILLA';
+  $('user-info-doc').textContent = U.nombre + ' | ' + (tipoReq === 'SP' ? 'SP' : U.grupo) + ' (Supervisor)';
+  $('doctor-view').classList.remove('hidden');
+  buildForm();
+}
+
+/* ════════ FORMULARIO MÉDICO ═════════════════════════ */
+function buildForm() {
+  var isPureSP = U.funcion.trim().toUpperCase() === 'SP' || Context.mode === 'SP';
+  // BUG 3 FIX: usar horarioPlanilla/horarioSP en lugar del eliminado horarioDia
+  var actualShift = isPureSP ? (U.horarioSP || '') : (U.horarioPlanilla || '');
+  if (Context.isPermutaFlow && Context.permutaShift) actualShift = Context.permutaShift;
+  var hUpper = actualShift.toUpperCase().replace(/\s/g, '');
+  var isAbsent = (hUpper === 'LIBRE' || hUpper === 'VACACIONES' || hUpper === 'RENUNCIA' || hUpper === 'INCAPACIDAD' || hUpper === '');
+
+  var permutaHtml = '';
+  if (Context.isPermutaFlow && Context.permutaTargetGroup && Context.permutaMedico) {
+    permutaHtml = 
+      '<div style="background:#431407; padding:15px; border-radius:8px; border-left:4px solid #f97316; margin-bottom:15px;">' +
+        '<strong style="font-size:1.1rem; color:#fdba74; display:block; margin-bottom:8px;">\uD83D\uDD04 MODO PERMUTA ACTIVO</strong>' +
+        '<div style="color:#fff; font-size:0.95rem;">Cubriendo a: <strong style="color:#fdba74;">' + Context.permutaMedico + '</strong></div>' +
+        '<div style="color:#fff; font-size:0.95rem; margin-bottom:10px;">En: <strong style="color:#fdba74;">' + Context.permutaTargetGroup + '</strong></div>' +
+        '<button onclick="cancelPermuta()" style="background:transparent; border:1px solid #f97316; color:#f97316; padding:6px 12px; border-radius:4px; cursor:pointer; font-weight:bold;">Cancelar Permuta</button>' +
+      '</div>';
+  } else {
+    permutaHtml = 
+      '<button onclick="startPermutaFlow()" style="width:100%; margin-bottom:15px; background:#1e293b; padding:15px; border-radius:8px; border:1px solid #f97316; border-left:4px solid #f97316; color:#f97316; font-size:1.1rem; font-weight:bold; cursor:pointer; text-align:left; box-shadow:0 4px 6px -1px rgba(0,0,0,0.5);">' +
+        '\uD83D\uDD04 Estoy cubriendo en otro grupo (Permuta)' +
+      '</button>';
+  }
+
+  var html = permutaHtml;
+
+  html +=
+    '<div class="field-group">' +
+      '<label class="field-label">N\u00daMERO DE ASIENTO (Obligatorio)</label>' +
+      '<input id="asiento" type="text" placeholder="Ej: J3" autocomplete="off" style="text-transform:uppercase; border:2px solid #3b82f6;">' +
+    '</div>';
+
+  html += '<div class="field-group">' +
+    '<label class="field-label">MODALIDAD: <span style="color:#38bdf8;">' + (isPureSP ? 'SP' : 'PLANILLA') + '</span></label>' +
+  '</div>';
+  // isAbsent y actualShift ya calculados al inicio de buildForm
+  if (isAbsent && !Context.isPermutaFlow) {
+    html += '<div style="background:#ef4444; color:white; padding:15px; border-radius:8px; margin-bottom:15px; font-weight:bold; text-align:center;">' +
+      '\u26A0\uFE0F Tu programación para hoy es: ' + (actualShift.toUpperCase() || 'NO ASIGNADA') + '<br>No puedes marcar asistencia regular.' +
+    '</div>';
+  } else {
+    html += '<div class="field-group">' +
+      '<label class="field-label">RANGO DE HORARIO DEL TURNO</label>' +
+      '<select id="shift" onchange="updateTimes()">' +
+        '<option value="">Selecciona tu turno...</option>' +
+        (isPureSP ? getSPShifts() : getAllShifts()) +
+      '</select>' +
+    '</div>' +
+    '<div class="field-group">' +
+      '<label class="field-label">HORA DE ALMUERZO O CENA</label>' +
+      '<select id="lunch"><option value="">--</option></select>' +
+    '</div>' +
+    '<div class="field-group">' +
+      '<label class="field-label">HORA DE DESCANSO</label>' +
+      '<select id="break"><option value="">--</option></select>' +
+    '</div>' +
+    '<button id="btn-submit" onclick="submitForm()">Marcar PRESENTE</button>';
+  }
+
+  $('attendance-form').innerHTML = html;
+  currentMod = isPureSP ? 'SP' : 'PLANILLA';
+
+  if (!isAbsent || Context.isPermutaFlow) {
+    // Auto-seleccionar turno desde actualShift programado
+    var shiftMapped = '';
+    if (actualShift) {
+      var s = actualShift.toLowerCase().replace(/\s/g, '');
+      if (s.indexOf('11:00am-11:00pm') >= 0) shiftMapped = '11:00 AM|11:00 PM';
+      else if (s.indexOf('07:00am-07:00pm') >= 0 || s.indexOf('7:00am-7:00pm') >= 0) shiftMapped = '7:00 AM|7:00 PM';
+      else if (s.indexOf('08:00am-08:00pm') >= 0 || s.indexOf('8:00am-8:00pm') >= 0) shiftMapped = '8:00 AM|8:00 PM';
+      else if (s.indexOf('7:00am-3:00pm') >= 0 || s.indexOf('07:00am-03:00pm') >= 0) shiftMapped = '7:00 AM|3:00 PM';
+      else if (s.indexOf('3:00pm-11:00pm') >= 0 || s.indexOf('03:00pm-11:00pm') >= 0) shiftMapped = '3:00 PM|11:00 PM';
+      else if (s.indexOf('7:00pm-11:00pm') >= 0 || s.indexOf('07:00pm-11:00pm') >= 0) shiftMapped = '7:00 PM|11:00 PM';
+    }
+    var shiftEl = $('shift');
+    if (shiftEl && shiftMapped) { shiftEl.value = shiftMapped; }
+    updateTimes();
+  }
+}
+
+var currentMod = 'PLANILLA';
+
+function startPermutaFlow() {
+  Context.isPermutaFlow = true;
+  $('doctor-view').classList.add('hidden');
+  
+  if ($('groups-title')) $('groups-title').textContent = '¿A qué grupo vas a cubrir hoy?';
+  
+  // Si la cuadrícula de grupos ya está cargada y no está vacía, la mostramos.
+  // De lo contrario, la cargamos (showPlanillaGroups).
+  if ($('groups-grid').innerHTML !== '') {
+    $('groups-view').classList.remove('hidden');
+  } else {
+    showPlanillaGroups();
+  }
+}
+
+function promptPermutaMedico() {
+  var grupo = Context.permutaTargetGroup;
+  var isSPGroup = grupo && grupo.toUpperCase().indexOf('SP') === 0;
+
+  // Crear modal personalizado
+  var overlay = document.createElement('div');
+  overlay.id = 'permuta-modal';
+  overlay.style.cssText = 'position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.9);z-index:99999;display:flex;justify-content:center;align-items:center;';
+  overlay.innerHTML =
+    '<div style="background:#1e293b;padding:24px;border-radius:14px;width:94%;max-width:460px;border:1px solid #f97316;box-shadow:0 0 40px rgba(249,115,22,0.3);">' +
+      '<h3 style="margin:0 0 4px;color:#fdba74;font-size:1.15rem;">\uD83D\uDD04 Permuta en <strong>' + grupo + '</strong></h3>' +
+      '<p style="color:#94a3b8;font-size:0.85rem;margin:0 0 14px;">Selecciona al m\u00e9dico que vas a cubrir:</p>' +
+      '<input id="permuta-search" type="text" placeholder="Buscar m\u00e9dico..." autocomplete="off" style="width:100%;box-sizing:border-box;background:#0f172a;border:1px solid #f97316;color:#fff;padding:10px 14px;border-radius:8px;font-size:0.95rem;margin-bottom:10px;">' +
+      '<div id="permuta-list" style="max-height:42vh;overflow-y:auto;display:flex;flex-direction:column;gap:6px;">' +
+        '<p style="color:#94a3b8;text-align:center;padding:20px;">Cargando lista\u2026</p>' +
+      '</div>' +
+      '<div style="margin-top:16px;text-align:right;">' +
+        '<button onclick="cancelarPermutaModal()" style="background:#475569;border:none;color:#fff;padding:10px 20px;border-radius:8px;cursor:pointer;font-weight:bold;">Cancelar</button>' +
+      '</div>' +
+    '</div>';
+  document.body.appendChild(overlay);
+
+  // Filtro en tiempo real
+  $('permuta-search').addEventListener('input', function() {
+    renderPermutaList(window._permutaDocs || [], this.value.trim().toUpperCase());
+  });
+  $('permuta-search').focus();
+
+  // Cargar médicos del grupo
+  loader(true);
+  google.script.run
+    .withSuccessHandler(function(docs) {
+      loader(false);
+      window._permutaDocs = docs || [];
+      renderPermutaList(window._permutaDocs, '');
+    })
+    .withFailureHandler(function(e) {
+      loader(false);
+      var el = $('permuta-list');
+      if (el) el.innerHTML = '<p style="color:#f87171;text-align:center;">Error al cargar: ' + (e.message||e) + '</p>';
+    })
+    .getAvailableDoctors(grupo, isSPGroup);
+}
+
+function renderPermutaList(docs, query) {
+  var el = $('permuta-list');
+  if (!el) return;
+  var filtered = docs.filter(function(d) {
+    return !query || d.nombre.toUpperCase().indexOf(query) >= 0;
+  });
+  if (filtered.length === 0) {
+    el.innerHTML = '<p style="color:#94a3b8;text-align:center;padding:16px;">Sin resultados.</p>';
+    return;
+  }
+  el.innerHTML = '';
+  filtered.forEach(function(d) {
+    var btn = document.createElement('button');
+    btn.style.cssText = 'background:#0f172a;border:1px solid #334155;color:#e2e8f0;padding:12px 14px;border-radius:8px;text-align:left;cursor:pointer;font-size:0.9rem;width:100%;transition:border-color 0.15s,background 0.15s;';
+    btn.textContent = d.nombre;
+    btn.onmouseenter = function() { btn.style.borderColor='#f97316'; btn.style.background='#1c0a00'; };
+    btn.onmouseleave = function() { btn.style.borderColor='#334155'; btn.style.background='#0f172a'; };
+    btn.onclick = function() {
+      Context.permutaMedico = d.nombre.toUpperCase();
+      var m = $('permuta-modal');
+      if (m) m.remove();
+      $('groups-view').classList.add('hidden');
+      $('doctor-view').classList.remove('hidden');
+      buildForm();
+    };
+    el.appendChild(btn);
+  });
+}
+
+function cancelarPermutaModal() {
+  var m = $('permuta-modal');
+  if (m) m.remove();
+  cancelPermuta();
+}
+
+
+function cancelPermuta() {
+  Context.isPermutaFlow = false;
+  Context.permutaTargetGroup = '';
+  Context.permutaMedico = '';
+  $('groups-view').classList.add('hidden');
+  $('doctor-view').classList.remove('hidden');
+  buildForm();
+}
+
+function getAllShifts() {
+  return '<option value="7:00 AM|7:00 PM">7:00 AM - 7:00 PM</option>' +
+         '<option value="11:00 AM|11:00 PM">11:00 AM - 11:00 PM</option>';
+}
+
+function getSPShifts() {
+  return '<option value="7:00 AM|3:00 PM">7:00 AM - 3:00 PM</option>' +
+         '<option value="3:00 PM|11:00 PM">3:00 PM - 11:00 PM</option>' +
+         '<option value="7:00 PM|11:00 PM">7:00 PM - 11:00 PM</option>';
+}
+
+function updateTimes() {
+  var s = $('shift');
+  var l = $('lunch');
+  var b = $('break');
+  if (!s || !l || !b) return;
+  
+  var val = s.value;
+  if (!val) {
+    l.innerHTML = '<option value="">--</option>';
+    b.innerHTML = '<option value="">--</option>';
+    l.disabled = true;
+    b.disabled = true;
+    return;
+  }
+  
+  var p = val.split('|');
+  var startM = toMin(p[0]);
+  var endM = toMin(p[1]);
+  var hours = ((endM < startM ? endM + 24*60 : endM) - startM) / 60;
+  
+  if (hours === 4) { // 7 PM - 11 PM
+    l.innerHTML = '<option value="">Sin comida</option>';
+    b.innerHTML = '<option value="">Sin descanso</option>';
+    l.disabled = true;
+    b.disabled = true;
+  } else if (hours === 8) {
+    l.innerHTML = timeOptsRange(p[0], p[1], l.value, true);
+    b.innerHTML = '<option value="">Sin descanso</option>';
+    l.disabled = false;
+    b.disabled = true;
+  } else { // 12 hours
+    l.innerHTML = timeOptsRange(p[0], p[1], l.value, true);
+    b.innerHTML = timeOptsRange(p[0], p[1], b.value, false);
+    l.disabled = false;
+    b.disabled = false;
+  }
+}
+
+function submitForm() {
+  var asiento = $('asiento').value.trim().toUpperCase();
+  if (!asiento) { alert('\u26A0\uFE0F Debes ingresar tu N\u00famero de Asiento.'); return; }
+  
+  var shift = $('shift').value;
+  if (!shift) { alert('\u26A0\uFE0F Selecciona tu turno.'); return; }
+  
+  var isPureSP = U.funcion.trim().toUpperCase() === 'SP' || Context.mode === 'SP';
+  var t = isPureSP ? 'SP' : (currentMod === 'PLANILLA' ? 'PLANILLA' : 'SP');
+  
+  var isPermuta = Context.isPermutaFlow && Context.permutaTargetGroup && Context.permutaMedico;
+  var categoria = isPermuta ? 'PERMUTA' : 'PRESENTE';
+  var ubicacionStr = '';
+  
+  if (isPermuta) {
+    ubicacionStr = 'Permuta con: ' + Context.permutaMedico + ' (De: ' + U.grupo + ')';
+  }
+
+  var p = shift.split('|');
+  var rec = {
+    nombre:       U.nombre,
+    grupo:        isPermuta ? Context.permutaTargetGroup : U.grupo,
+    funcion:      U.funcion,
+    targetSupervisor: U.targetSupervisor,
+    tipo:         t,
+    categoria:    categoria,
+    entrada:      p[0],
+    salida:       p[1],
+    inicioComida: $('lunch').value,
+    finComida:    $('lunch').value ? addOneHour($('lunch').value) : '',
+    descanso:     $('break').value,
+    asiento:      asiento,
+    ubicacion:    ubicacionStr
+  };
+
+  var btn = $('btn-submit');
+  btn.disabled = true;
+  btn.textContent = 'Enviando...';
+  loader(true);
+  saveRec(rec);
+}
+
+function saveRec(rec) {
+  if (U.esSupervisor) {
+    google.script.run
+      .withSuccessHandler(function() { loader(false); showConfirmed(rec); })
+      .withFailureHandler(onErrSave)
+      .saveSupervisorAttendance(rec);
+  } else {
+    google.script.run
+      .withSuccessHandler(function() { loader(false); showConfirmed(rec); })
+      .withFailureHandler(onErrSave)
+      .savePendingAttendance(rec);
+  }
+}
+
+function onErrSave(e) {
+  loader(false);
+  var btn = $('btn-submit');
+  if (btn) { btn.disabled = false; btn.textContent = 'Marcar PRESENTE'; }
+  onErr(e);
+}
+
+/* ════════ CONFIRMACIÓN MÉDICO ══════════════════════ */
+function showConfirmed(rec) {
+  var now = new Date();
+  var hora = now.toLocaleTimeString('es-SV', {hour:'2-digit', minute:'2-digit'});
+  var fecha = now.toLocaleDateString('es-SV', {day:'2-digit', month:'2-digit', year:'numeric'});
+  var ubi = (rec.tipo === 'SP') 
+    ? 'SP (Ingreso Remoto)' 
+    : (rec.ubicacion || 'No disponible');
+  var descRow = rec.descanso ? '<div>\u2615 Descanso: ' + rec.descanso + '</div>' : '';
+  var asientoRow = rec.asiento ? '<div>\uD83E\uDE91 Asiento: ' + rec.asiento + '</div>' : '';
+
+  var backBtn = U.esSupervisor 
+    ? '<button style="margin-top:20px;background:#1e293b;border:1px solid #334155;color:#e2e8f0;padding:10px;border-radius:8px;cursor:pointer;width:100%;font-weight:bold;" onclick="location.reload()">Volver a Gesti\u00f3n de Grupo</button>' 
+    : '<button style="margin-top:20px;background:#3b82f6;border:none;color:#fff;padding:10px;border-radius:8px;cursor:pointer;width:100%;font-weight:bold;" onclick="location.reload()">Volver al Inicio</button>';
+
+  $('doctor-view').innerHTML =
+    '<h1 class="glow-title">Metabolic Assist</h1>' +
+    '<div class="confirm-card fade-in">' +
+      '<div class="confirm-icon">\u2705</div>' +
+      '<div class="confirm-title">\u00a1Asistencia Enviada a Revisi\u00f3n!</div>' +
+      '<div class="confirm-msg">Tus datos están pendientes de confirmaci\u00f3n por el supervisor.</div>' +
+      '<div class="confirm-details">' +
+        '<div>\uD83D\uDC64 ' + U.nombre + '</div>' +
+        '<div>\uD83D\uDD50 Enviado el ' + fecha + ' a las ' + hora + '</div>' +
+        (Context.mode === 'SP' ? '<div>\uD83E\uDE7A Supervisor SP: ' + U.targetSupervisor + '</div>' : '<div>\uD83D\uDCCB Grupo: ' + U.grupo + '</div>') +
+        '<div>\u23F0 Turno: ' + (rec.entrada||'') + ' \u2013 ' + (rec.salida||'') + '</div>' +
+        '<div>\uD83C\uDF7D Comida: ' + (rec.inicioComida||'') + ' \u2013 ' + (rec.finComida||'') + '</div>' +
+        descRow +
+        asientoRow +
+        '<div>\uD83D\uDCCD Ubicaci\u00f3n: ' + ubi + '</div>' +
+      '</div>' +
+      '<div class="confirm-footer">Si hay alg\u00fan error, contacta a tu supervisor.</div>' +
+      backBtn +
+    '</div>';
+}
+
+/* ════════ VISTA SUPERVISOR ══════════════════════════ */
+function loadSupervisor() {
+  loader(true);
+  var isSP = checkIsSP(U);
+  google.script.run
+    .withSuccessHandler(function(members) {
+      loader(false);
+      renderList(members);
+    })
+    .withFailureHandler(onErr)
+    // FIX: llamar getPendingMembersList (no el wrapper getPendingMembers que espera objeto)
+    .getPendingMembersList(U.grupo, U.nombre, isSP);
+}
+
+function renderList(members) {
+  var list = $('members-list');
+  list.innerHTML = '';
+
+  var isSP = checkIsSP(U);
+
+  var actionsHtml = '<div style="display:flex; justify-content:space-between; margin-bottom: 20px;">' +
+    '<button onclick="loadSupervisor()" style="background:#475569; padding:10px; border-radius:8px; border:none; color:white; cursor:pointer;">\uD83D\uDD04 Refrescar</button>' +
+    '<button onclick="openAddModal()" style="background:#0ea5e9; padding:10px; border-radius:8px; border:none; color:white; cursor:pointer; font-weight:bold;">\u2795 A\u00f1adir M\u00e9dico</button>' +
+  '</div>';
+  
+  // Resumen
+  var counts = {
+    'PENDIENTES': 0,
+    'POR APROBAR': 0,
+    'PRESENTE': 0,
+    'INASISTENCIA': 0,
+    'INCAPACITADO': 0,
+    'PERMISO PERSONAL': 0,
+    'RENUNCIA': 0
+  };
+  
+  members.forEach(function(m) {
+    if (m.isApproved) {
+      if (counts[m.categoria] !== undefined) counts[m.categoria]++;
+      else counts[m.categoria] = 1;
+    } else if (m.isPending) {
+      counts['POR APROBAR']++;
+    } else {
+      counts['PENDIENTES']++;
+    }
+  });
+
+  var statsHtml = '<div style="background:#1e293b; border:1px solid #475569; border-radius:8px; padding:15px; margin-bottom:20px;">' +
+    '<h3 style="margin:0 0 10px 0; font-size:1rem; color:#94a3b8; text-align:center;">Resumen del Grupo (Total programados: ' + members.length + ')</h3>' +
+    '<div style="display:flex; flex-wrap:wrap; gap:10px; justify-content:center;">';
+    
+  for (var key in counts) {
+    var c = counts[key];
+    var bg = c > 0 ? '#3b82f6' : '#334155';
+    var color = c > 0 ? '#fff' : '#94a3b8';
+    
+    if (c > 0) {
+      if (key === 'PRESENTE') bg = '#16a34a';
+      else if (key === 'INASISTENCIA' || key === 'RENUNCIA') bg = '#dc2626';
+      else if (key === 'PENDIENTES') bg = '#64748b';
+      else if (key === 'POR APROBAR') bg = '#f59e0b';
+      else if (key === 'INCAPACITADO') bg = '#ea580c';
+    }
+    
+    statsHtml += '<div style="background:' + bg + '; color:' + color + '; padding:6px 12px; border-radius:20px; font-size:0.85rem; font-weight:bold;">' + key + ': ' + c + '</div>';
+  }
+  statsHtml += '</div></div>';
+  
+  var topDiv = document.createElement('div');
+  topDiv.innerHTML = actionsHtml + statsHtml;
+  list.appendChild(topDiv);
+
+  if (members.length === 0) {
+    list.innerHTML += '<div style="text-align:center; color:#94a3b8; padding:30px; font-size:1.1rem;">No hay asistencias pendientes para revisar en este momento.</div>';
+    return;
+  }
+
+  members.forEach(function(m, i) {
+    var sid = 'p_' + i;
+    var div = document.createElement('div');
+    
+    if (m.isApproved) {
+      var shiftStr = m.entrada ? m.entrada + ' - ' + m.salida : '';
+      var lunchStr = m.inicioComida ? m.inicioComida + ' - ' + m.finComida : '--';
+      
+      var bgColor, borderColor, badgeColor, textColor;
+      switch (m.categoria) {
+        case 'PRESENTE':
+          bgColor = '#064e3b'; borderColor = '#10b981'; badgeColor = '#10b981'; textColor = '#d1fae5';
+          break;
+        case 'INASISTENCIA':
+          bgColor = '#450a0a'; borderColor = '#ef4444'; badgeColor = '#ef4444'; textColor = '#fee2e2';
+          break;
+        case 'INCAPACITADO':
+        case 'IMPREVISTO':
+          bgColor = '#422006'; borderColor = '#f59e0b'; badgeColor = '#f59e0b'; textColor = '#fef3c7';
+          break;
+        case 'PERMISO PERSONAL':
+          bgColor = '#2e1065'; borderColor = '#8b5cf6'; badgeColor = '#8b5cf6'; textColor = '#ede9fe';
+          break;
+        case 'OTRAS FUNCIONES':
+          bgColor = '#082f49'; borderColor = '#0ea5e9'; badgeColor = '#0ea5e9'; textColor = '#e0f2fe';
+          break;
+        case 'PERMUTA':
+          bgColor = '#042f2e'; borderColor = '#14b8a6'; badgeColor = '#14b8a6'; textColor = '#ccfbf1';
+          break;
+        case 'RENUNCIA':
+          bgColor = '#1e293b'; borderColor = '#64748b'; badgeColor = '#64748b'; textColor = '#f1f5f9';
+          break;
+        default:
+          bgColor = '#1e293b'; borderColor = '#94a3b8'; badgeColor = '#94a3b8'; textColor = '#f8fafc';
+      }
+      
+      var extraInfo = '';
+      if (m.categoria === 'PRESENTE') {
+        extraInfo = 
+          '<div class="card-det" style="margin-top:10px; font-size:0.95rem; color:#a7f3d0; display:grid; grid-template-columns:1fr 1fr; gap:8px;">' +
+            '<div><strong style="color:#6ee7b7;">Turno:</strong> ' + shiftStr + '</div>' +
+            '<div><strong style="color:#6ee7b7;">Comida:</strong> ' + lunchStr + '</div>' +
+            (m.descanso ? '<div><strong style="color:#6ee7b7;">Descanso:</strong> ' + m.descanso + '</div>' : '<div></div>') +
+            '<div><strong style="color:#6ee7b7;">Asiento:</strong> <span style="font-weight:bold; font-size:1.1rem;">' + (m.asiento || 'N/A') + '</span></div>' +
+            '<div style="grid-column:1/-1;"><strong style="color:#6ee7b7;">Modalidad:</strong> ' + m.tipo + '</div>' +
+          '</div>';
+      }
+      
+      var permutaInfo = '';
+      if (m.categoria === 'PERMUTA' && m.ubicacion) {
+        permutaInfo = '<div style="font-size:0.8rem; color:' + textColor + '; margin-top:5px; font-style:italic;">' + m.ubicacion + '</div>';
+      }
+      
+      var manualBadge = (m.ubicacion === 'Añadido Manualmente') ? '<span class="badge" style="background:#334155; color:#cbd5e1; margin-left:8px; font-size:0.75rem; border:1px solid #475569; padding:2px 6px; border-radius:4px;">\uD83D\uDD8A\uFE0F Manual</span>' : '';
+      
+      var approvedHtml = 
+        '<div class="member-card" style="margin-bottom:12px; background:' + bgColor + '; border:1px solid ' + borderColor + '; border-left:4px solid ' + borderColor + '; opacity:0.85;">' +
+          '<div class="card-top">' +
+            '<div>' +
+              '<span class="card-name" style="font-size:1.1rem; color:' + textColor + ';">' + m.nombre + '</span>' +
+              manualBadge +
+              permutaInfo +
+            '</div>' +
+            '<span class="badge" style="background:' + badgeColor + '; color:#fff;">\u2705 Enviado (' + m.categoria + ')</span>' +
+          '</div>' +
+          extraInfo +
+        '</div>';
+      div.innerHTML = approvedHtml;
+    } else if (m.isPending) {
+      var shiftStr = m.entrada + ' - ' + m.salida;
+      var lunchStr = m.inicioComida ? m.inicioComida + ' - ' + m.finComida : '--';
+      
+      var pBg = m.categoria === 'PERMUTA' ? '#431407' : '#1e293b';
+      var pBorder = m.categoria === 'PERMUTA' ? '#f97316' : '#3b82f6';
+      var pNameColor = m.categoria === 'PERMUTA' ? '#fdba74' : '#fff';
+      
+      var permutaInfo = '';
+      if (m.categoria === 'PERMUTA' && m.ubicacion) {
+        permutaInfo = '<div style="font-size:0.8rem; color:#fdba74; margin-top:5px; font-style:italic;">' + m.ubicacion + '</div>';
+      }
+      
+      var manualBadge = (m.ubicacion === 'Añadido Manualmente') ? '<span class="badge" style="background:#334155; color:#cbd5e1; margin-left:8px; font-size:0.75rem; border:1px solid #475569; padding:2px 6px; border-radius:4px;">\uD83D\uDD8A\uFE0F Manual</span>' : '';
+      
+      var cardHtml = 
+        '<div class="member-card pending-card" id="card-' + sid + '" style="margin-bottom:12px; background:' + pBg + '; border:1px solid ' + pBorder + '; border-left:4px solid ' + pBorder + ';">' +
+          '<div class="card-top">' +
+            '<div>' +
+              '<span class="card-name" style="font-size:1.1rem; color:' + pNameColor + ';">' + m.nombre + '</span>' +
+              manualBadge +
+              (m.categoria === 'PERMUTA' ? '<span class="badge" style="background:#ea580c; color:#fff; margin-left:8px; font-size:0.8rem;">PERMUTA</span>' : '') +
+              permutaInfo +
+            '</div>' +
+            '<div style="display:flex;gap:5px;">' +
+              '<button onclick="editPending(' + i + ')" style="background:#eab308;border:none;border-radius:4px;color:#fff;cursor:pointer;padding:4px 8px;">\u270F\uFE0F</button>' +
+              '<button onclick="deletePending(' + i + ')" style="background:#ef4444;border:none;border-radius:4px;color:#fff;cursor:pointer;padding:4px 8px;">\uD83D\uDDD1\uFE0F</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="card-det" id="det-' + sid + '" style="margin-top:10px; font-size:0.95rem; color:#cbd5e1; display:grid; grid-template-columns:1fr 1fr; gap:8px;">' +
+            '<div><strong style="color:#94a3b8;">Turno:</strong> ' + shiftStr + '</div>' +
+            '<div><strong style="color:#94a3b8;">Comida:</strong> ' + lunchStr + '</div>' +
+            (m.descanso ? '<div><strong style="color:#94a3b8;">Descanso:</strong> ' + m.descanso + '</div>' : '<div></div>') +
+            '<div><strong style="color:#94a3b8;">Asiento:</strong> <span style="color:#38bdf8; font-weight:bold; font-size:1.1rem;">' + (m.asiento || 'N/A') + '</span></div>' +
+            '<div style="grid-column:1/-1;"><strong style="color:#94a3b8;">Modalidad:</strong> ' + m.tipo + '</div>' +
+          '</div>' +
+          '<div id="edit-' + sid + '" class="hidden" style="margin-top:10px;padding-top:10px;border-top:1px solid #334155;"></div>' +
+        '</div>';
+      div.innerHTML = cardHtml;
+    } else {
+      var preloadHtml = 
+        '<div class="member-card pending-card" id="card-' + sid + '" style="margin-bottom:12px; background:#1e293b; border:1px solid #64748b; border-left:4px solid #64748b;">' +
+          '<div class="card-top">' +
+            '<span class="card-name" style="font-size:1.1rem; color:#94a3b8;">' + m.nombre + '</span>' +
+            '<span class="badge" style="background:#64748b; color:#fff;">Sin Enviar</span>' +
+          '</div>' +
+          '<div style="margin-top:10px;">' +
+            '<select id="cat-' + sid + '" onchange="onPreloadCatChange(' + i + ')" style="width:100%; padding:8px; border-radius:6px; background:#334155; color:#fff; border:1px solid #475569;">' +
+              '<option value="">Seleccionar Asistencia...</option>' +
+              '<option value="PRESENTE">PRESENTE</option>' +
+              '<option value="INASISTENCIA">INASISTENCIA</option>' +
+              '<option value="INCAPACITADO">INCAPACITADO</option>' +
+              '<option value="PERMISO PERSONAL">PERMISO PERSONAL</option>' +
+              '<option value="IMPREVISTO">IMPREVISTO</option>' +
+              '<option value="OTRAS FUNCIONES">OTRAS FUNCIONES</option>' +
+              '<option value="PERMUTA">PERMUTA</option>' +
+              '<option value="RENUNCIA">RENUNCIA</option>' +
+            '</select>' +
+          '</div>' +
+          '<div id="preload-det-' + sid + '" class="hidden" style="margin-top:10px; padding:10px; background:#0f172a; border-radius:6px; border:1px solid #334155;">' +
+            '<div class="field-group"><label class="field-label">Turno</label>' +
+              '<select id="es-' + sid + '" onchange="updateEditTimes(\'' + sid + '\')">' +
+                '<option value="">(Selecciona)</option>' + (isSP ? getSPShifts() : getAllShifts()) +
+              '</select>' +
+            '</div>' +
+            '<div class="row2">' +
+              '<div class="col2"><label class="field-label">Comida</label><select id="el-' + sid + '"><option value="">--</option></select></div>' +
+              '<div class="col2"><label class="field-label">Descanso</label><select id="eb-' + sid + '"><option value="">--</option></select></div>' +
+            '</div>' +
+            '<div class="field-group"><label class="field-label">Asiento</label>' +
+              '<input type="text" id="ea-' + sid + '" style="text-transform:uppercase;" placeholder="Ej: J3">' +
+            '</div>' +
+          '</div>' +
+        '</div>';
+      div.innerHTML = preloadHtml;
+    }
+    
+    list.appendChild(div);
+  });
+  
+  window.currentPendingMembers = members;
+
+  var bottomDiv = document.createElement('div');
+  bottomDiv.style.marginTop = '25px';
+  bottomDiv.style.textAlign = 'center';
+  bottomDiv.innerHTML = '<button onclick="confirmApproveAll()" style="background:#16a34a; padding:15px 30px; font-size:1.1rem; border:none; border-radius:10px; color:white; cursor:pointer; font-weight:bold; box-shadow:0 4px 6px -1px rgba(0,0,0,0.5); width:100%;">\u2705 Enviar a Base de Datos (' + members.length + ' registros)</button>';
+  
+  list.appendChild(bottomDiv);
+}
+
+function onPreloadCatChange(idx) {
+  var sid = 'p_' + idx;
+  var cat = $('cat-' + sid).value;
+  var det = $('preload-det-' + sid);
+  if (cat === 'PRESENTE') {
+    det.classList.remove('hidden');
+  } else {
+    det.classList.add('hidden');
+  }
+}
+
+/* ════════ EDICIÓN Y ELIMINACIÓN ════════════════════ */
+function deletePending(idx) {
+  var m = window.currentPendingMembers[idx];
+  if (!confirm('¿Seguro que deseas eliminar el registro pendiente de ' + m.nombre + '?')) return;
+  loader(true);
+  google.script.run
+    .withSuccessHandler(function(msg) {
+      loader(false);
+      alert(msg);
+      loadSupervisor();
+    })
+    .withFailureHandler(onErr)
+    // BUG 5 FIX: pasar m.tipo para que deletePendingRow identifique la fila correcta
+    .deletePendingRow(m.nombre, m.tipo || 'PLANILLA');
+}
+
+function editPending(idx) {
+  var sid = 'p_' + idx;
+  var m = window.currentPendingMembers[idx];
+  var isSP = U.funcion.toUpperCase().indexOf('SUPERVISOR SP') >= 0;
+  
+  $('det-' + sid).classList.add('hidden');
+  var editDiv = $('edit-' + sid);
+  editDiv.classList.remove('hidden');
+  
+  var html = 
+    '<div class="field-group"><label class="field-label">Turno</label>' +
+      '<select id="es-' + sid + '" onchange="updateEditTimes(\'' + sid + '\')">' +
+        '<option value="">(Selecciona)</option>' + (isSP ? getSPShifts() : getAllShifts()) +
+      '</select>' +
+    '</div>' +
+    '<div class="row2">' +
+      '<div class="col2"><label class="field-label">Comida</label><select id="el-' + sid + '"></select></div>' +
+      '<div class="col2"><label class="field-label">Descanso</label><select id="eb-' + sid + '"></select></div>' +
+    '</div>' +
+    '<div class="field-group"><label class="field-label">Asiento</label>' +
+      '<input type="text" id="ea-' + sid + '" value="' + (m.asiento||'') + '" style="text-transform:uppercase;">' +
+    '</div>' +
+    '<div style="display:flex;gap:10px;margin-top:10px;">' +
+      '<button onclick="cancelEdit(' + idx + ')" style="flex:1;padding:8px;border-radius:6px;border:none;background:#475569;color:white;cursor:pointer;">Cancelar</button>' +
+      '<button onclick="saveEdit(' + idx + ')" style="flex:1;padding:8px;border-radius:6px;border:none;background:#3b82f6;color:white;cursor:pointer;font-weight:bold;">Guardar</button>' +
+    '</div>';
+    
+  editDiv.innerHTML = html;
+  
+  var ent = m.entrada;
+  var sal = m.salida;
+  if (ent && sal) {
+    $('es-' + sid).value = ent + '|' + sal;
+  }
+  updateEditTimes(sid);
+  setTimeout(function() {
+    if (m.inicioComida) $('el-' + sid).value = m.inicioComida;
+    if (m.descanso) $('eb-' + sid).value = m.descanso;
+  }, 100);
+}
+
+function updateEditTimes(sid) {
+  var s = $('es-' + sid);
+  var l = $('el-' + sid);
+  var b = $('eb-' + sid);
+  if (!s || !l || !b) return;
+  var val = s.value;
+  if (!val) {
+    l.innerHTML = '<option value="">--</option>'; b.innerHTML = '<option value="">--</option>';
+    l.disabled = true; b.disabled = true; return;
+  }
+  var p = val.split('|');
+  var startM = toMin(p[0]), endM = toMin(p[1]);
+  var hours = ((endM < startM ? endM + 24*60 : endM) - startM) / 60;
+  
+  if (hours === 4) {
+    l.innerHTML = '<option value="">Sin comida</option>'; b.innerHTML = '<option value="">Sin descanso</option>';
+    l.disabled = true; b.disabled = true;
+  } else if (hours === 8) {
+    l.innerHTML = timeOptsRange(p[0], p[1], l.value, true); b.innerHTML = '<option value="">Sin descanso</option>';
+    l.disabled = false; b.disabled = true;
+  } else {
+    l.innerHTML = timeOptsRange(p[0], p[1], l.value, true); b.innerHTML = timeOptsRange(p[0], p[1], b.value, false);
+    l.disabled = false; b.disabled = false;
+  }
+}
+
+function cancelEdit(idx) {
+  var sid = 'p_' + idx;
+  $('edit-' + sid).classList.add('hidden');
+  $('det-' + sid).classList.remove('hidden');
+}
+
+function saveEdit(idx) {
+  var sid = 'p_' + idx;
+  var m = window.currentPendingMembers[idx];
+  var shift = $('es-' + sid).value;
+  if (!shift) { alert('Selecciona el turno'); return; }
+  var p = shift.split('|');
+  
+  var rec = {
+    nombre: m.nombre,
+    // BUG 6 FIX: incluir tipo para que updatePendingRow identifique la fila correcta
+    tipo: m.tipo || 'PLANILLA',
+    entrada: p[0],
+    salida: p[1],
+    inicioComida: $('el-' + sid).value || '',
+    finComida: $('el-' + sid).value ? addOneHour($('el-' + sid).value) : '',
+    descanso: $('eb-' + sid).value || '',
+    asiento: $('ea-' + sid).value.toUpperCase()
+  };
+  
+  loader(true);
+  google.script.run
+    .withSuccessHandler(function(msg) {
+      loader(false);
+      loadSupervisor(); // reload to show updated data
+    })
+    .withFailureHandler(onErr)
+    .updatePendingRow(rec);
+}
+
+/* ════════ AÑADIR MÉDICO MANUALMENTE ═══════════════ */
+var autocompleteDocs = [];
+var selectedDoc = null;
+
+function openAddModal() {
+  var isSP = checkIsSP(U);
+  var html = 
+    '<div id="add-doc-modal" style="position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.8);z-index:9999;display:flex;justify-content:center;align-items:center;">' +
+      '<div style="background:#1e293b;padding:25px;border-radius:12px;width:90%;max-width:400px;border:1px solid #3b82f6;">' +
+        '<h3 style="margin-top:0;color:#e2e8f0;font-size:1.2rem;">\u2795 Añadir Médico Manualmente</h3>' +
+        '<p style="color:#94a3b8;font-size:0.85rem;">Ingresa el nombre del médico que olvidó registrar su asistencia.</p>' +
+        '<div class="field-group">' +
+          '<label class="field-label">Nombre del Médico</label>' +
+          '<input type="text" id="add-doc-select" list="docs-datalist" placeholder="Escribe para buscar..." style="background:#0f172a; border:1px solid #3b82f6; color:#fff; padding:10px; border-radius:8px; width:100%; text-transform:uppercase;">' +
+          '<datalist id="docs-datalist"></datalist>' +
+        '</div>' +
+        '<div class="field-group">' +
+          '<label class="field-label">Turno</label>' +
+          '<select id="add-doc-shift" onchange="updateAddTimes()">' +
+            '<option value="">Selecciona turno...</option>' +
+            (isSP ? getSPShifts() : getAllShifts()) +
+          '</select>' +
+        '</div>' +
+        '<div class="row2">' +
+          '<div class="col2"><label class="field-label">Comida</label><select id="add-doc-lunch"><option value="">--</option></select></div>' +
+          '<div class="col2"><label class="field-label">Descanso</label><select id="add-doc-break"><option value="">--</option></select></div>' +
+        '</div>' +
+        '<div class="field-group">' +
+          '<label class="field-label">Asiento</label>' +
+          '<input id="add-doc-asiento" type="text" placeholder="Ej: J3" style="text-transform:uppercase;">' +
+        '</div>' +
+        '<div style="display:flex;gap:10px;margin-top:20px;">' +
+          '<button onclick="closeAddModal()" style="flex:1;padding:10px;border-radius:8px;border:none;background:#475569;color:white;cursor:pointer;">Cancelar</button>' +
+          '<button onclick="submitManualDoc()" style="flex:1;padding:10px;border-radius:8px;border:none;background:#3b82f6;color:white;cursor:pointer;font-weight:bold;">Guardar en Pendientes</button>' +
+        '</div>' +
+      '</div>' +
+    '</div>';
+    
+  var div = document.createElement('div');
+  div.id = 'modal-container';
+  div.innerHTML = html;
+  document.body.appendChild(div);
+  
+  if (autocompleteDocs.length === 0) {
+    loader(true);
+    google.script.run
+      .withSuccessHandler(function(docs) {
+        loader(false);
+        autocompleteDocs = docs;
+        populateDocSelect();
+      })
+      .withFailureHandler(onErr)
+      .getAvailableDoctors(U.grupo, isSP);
+  } else {
+    populateDocSelect();
+  }
+}
+
+function populateDocSelect() {
+  var dl = $('docs-datalist');
+  if (!dl) return;
+  var html = '';
+  autocompleteDocs.forEach(function(d) {
+    html += '<option value="' + d.nombre + '">';
+  });
+  dl.innerHTML = html;
+}
+
+function closeAddModal() {
+  var mc = $('modal-container');
+  if (mc) mc.remove();
+  selectedDoc = null;
+}
+
+// autocomplete input handlers removed
+
+function updateAddTimes() {
+  var s = $('add-doc-shift');
+  var l = $('add-doc-lunch');
+  var b = $('add-doc-break');
+  if (!s || !l || !b) return;
+  var val = s.value;
+  if (!val) {
+    l.innerHTML = '<option value="">--</option>'; b.innerHTML = '<option value="">--</option>';
+    l.disabled = true; b.disabled = true; return;
+  }
+  var p = val.split('|');
+  var startM = toMin(p[0]), endM = toMin(p[1]);
+  var hours = ((endM < startM ? endM + 24*60 : endM) - startM) / 60;
+  
+  if (hours === 4) {
+    l.innerHTML = '<option value="">Sin comida</option>'; b.innerHTML = '<option value="">Sin descanso</option>';
+    l.disabled = true; b.disabled = true;
+  } else if (hours === 8) {
+    l.innerHTML = timeOptsRange(p[0], p[1], l.value, true); b.innerHTML = '<option value="">Sin descanso</option>';
+    l.disabled = false; b.disabled = true;
+  } else {
+    l.innerHTML = timeOptsRange(p[0], p[1], l.value, true); b.innerHTML = timeOptsRange(p[0], p[1], b.value, false);
+    l.disabled = false; b.disabled = false;
+  }
+}
+
+function submitManualDoc() {
+  var docName = $('add-doc-select').value.trim().toUpperCase();
+  if (!docName) {
+    alert('Por favor escribe o selecciona un m\u00e9dico de la lista.');
+    return;
+  }
+  
+  var selectedDocObj = autocompleteDocs.filter(function(d) { return d.nombre.toUpperCase() === docName; })[0];
+  if (!selectedDocObj) {
+    alert('El nombre ingresado no corresponde a ningún médico en la base de datos.');
+    return;
+  }
+
+  var shift = $('add-doc-shift').value;
+  if (!shift) { alert('Selecciona el turno'); return; }
+  var asiento = $('add-doc-asiento').value.trim().toUpperCase();
+  if (!asiento) { alert('Ingresa el asiento'); return; }
+  
+  var p = shift.split('|');
+  var isSP = checkIsSP(U);
+  
+  var rec = {
+    nombre: selectedDocObj.nombre,
+    grupo: isSP ? U.nombre : U.grupo,
+    funcion: selectedDocObj.funcion,
+    targetSupervisor: isSP ? U.nombre : '',
+    tipo: isSP ? 'SP' : 'PLANILLA',
+    categoria: 'PRESENTE',
+    entrada: p[0],
+    salida: p[1],
+    inicioComida: $('add-doc-lunch').value,
+    finComida: $('add-doc-lunch').value ? addOneHour($('add-doc-lunch').value) : '',
+    descanso: $('add-doc-break').value,
+    asiento: asiento,
+    ubicacion: 'A\u00f1adido Manualmente'
+  };
+  
+  loader(true);
+  google.script.run
+    .withSuccessHandler(function(msg) {
+      loader(false);
+      closeAddModal();
+      loadSupervisor();
+    })
+    .withFailureHandler(onErr)
+    .savePendingAttendance(rec);
+}
+
+// BUG 9 FIX: promptCustomImage eliminada — updateGroupImage ya no existe en Code.gs
+
+function confirmApproveAll() {
+  if (!window.currentPendingMembers || window.currentPendingMembers.length === 0) return;
+
+  var recordsToSend = [];
+  var hasErrors = false;
+  
+  for (var i = 0; i < window.currentPendingMembers.length; i++) {
+    var m = window.currentPendingMembers[i];
+    if (m.isApproved) continue; // Saltar los que ya están en la base de datos
+    
+    var sid = 'p_' + i;
+    
+    if (m.isPending) {
+      recordsToSend.push(m);
+    } else {
+      var cat = $('cat-' + sid) ? $('cat-' + sid).value : '';
+      if (!cat) continue; // Si no seleccionó nada, lo ignoramos
+      
+      var rec = {
+        nombre: m.nombre,
+        grupo: m.grupo,
+        funcion: m.funcion,
+        categoria: cat,
+        tipo: m.tipo,
+        entrada: '',
+        salida: '',
+        inicioComida: '',
+        finComida: '',
+        descanso: '',
+        asiento: '',
+        ubicacion: 'Llenado por Supervisor'
+      };
+      
+      if (cat === 'PRESENTE') {
+        var shift = $('es-' + sid).value;
+        if (!shift) { alert('Falta turno para ' + m.nombre); hasErrors = true; break; }
+        var p = shift.split('|');
+        rec.entrada = p[0];
+        rec.salida = p[1];
+        rec.inicioComida = $('el-' + sid).value;
+        rec.finComida = rec.inicioComida ? addOneHour(rec.inicioComida) : '';
+        rec.descanso = $('eb-' + sid).value;
+        rec.asiento = $('ea-' + sid).value.toUpperCase();
+        if (!rec.asiento) { alert('Falta asiento para ' + m.nombre); hasErrors = true; break; }
+      }
+      
+      recordsToSend.push(rec);
+    }
+  }
+  
+  if (hasErrors) return;
+  if (recordsToSend.length === 0) {
+    alert("No hay registros listos para enviar a la base de datos.");
+    return;
+  }
+  
+  var conf = confirm("\u00bfEst\u00e1s seguro que deseas enviar estos " + recordsToSend.length + " registros a la Base de Datos?");
+  if (conf) {
+    loader(true);
+    google.script.run
+      .withSuccessHandler(function(msg) {
+        loader(false);
+        alert(msg);
+        window.currentPendingMembers = [];
+        loadSupervisor();
+      })
+      .withFailureHandler(onErr)
+      .saveBulk(recordsToSend);
+  }
+}
+
+/* ════════ ERROR GLOBAL ═════════════════════════════ */
+function onErr(e) {
+  loader(false);
+  alert('Error: ' + (e && e.message ? e.message : String(e)));
+}
+
+/* ════════ VISTA MAESTRA (JEFES DE TURNO) ═══════════ */
+function loadMaster() {
+  var dateInput = $('master-date-picker');
+  if (!dateInput.value) {
+    // Set to today local time
+    var today = new Date();
+    var yyyy = today.getFullYear();
+    var mm = String(today.getMonth() + 1).padStart(2, '0');
+    var dd = String(today.getDate()).padStart(2, '0');
+    dateInput.value = yyyy + '-' + mm + '-' + dd;
+  }
+  
+  loader(true);
+  google.script.run
+    .withSuccessHandler(function(groups) {
+      loader(false);
+      renderMasterDashboard(groups);
+    })
+    .withFailureHandler(onErr)
+    .getMasterDashboardData(dateInput.value);
+}
+
+function renderMasterDashboard(groups) {
+  var dash = $('master-dashboard');
+  dash.innerHTML = '';
+  
+  var statsEl = $('master-stats');
+  statsEl.innerHTML = '';
+  
+  var shiftsEl = $('master-shifts-stats');
+  if (shiftsEl) shiftsEl.innerHTML = '';
+
+  if (!groups || groups.length === 0) {
+    dash.innerHTML = '<p style="color:#94a3b8; text-align:center;">No hay programaci\u00f3n para esta fecha.</p>';
+    return;
+  }
+
+  var totalDocs = 0;
+  var totalPresent = 0;
+  var totalPending = 0;
+  window._lastMasterGroups = groups;
+
+  groups.forEach(function(g, gIdx) {
+    totalDocs += g.total;
+    totalPending += g.pending;
+    totalPresent += (g.cats['PRESENTE'] || 0);
+
+    var div = document.createElement('div');
+    div.className = 'member-card';
+    div.style.marginBottom = '15px';
+    div.style.padding = '15px';
+    div.setAttribute('data-group-name', g.nombre);
+    div.setAttribute('data-group-idx', gIdx);
+
+    var grupoBase = g.grupoBase || g.nombre.split(' - ')[0].trim();
+    var isSPGroup = grupoBase.toUpperCase().indexOf('SP') === 0;
+    var originalSup = g.supervisor || '';
+    var overrideSup = g.supervisorOverride || '';
+    var supDisplay = overrideSup || originalSup;
+    // ID único para evitar colisión entre múltiples grupos SP
+    var toggleId = 'grp-' + gIdx;
+
+    var supLabel = '';
+    if (supDisplay) {
+      if (!isSPGroup) {
+        // Planilla: nombre clickeable para cambiar supervisor
+        if (overrideSup) {
+          supLabel = '<span style="display:inline-flex;align-items:center;gap:5px;margin-left:8px;">' +
+            '<span style="background:#7c2d12;color:#fdba74;border:1px solid #f97316;padding:1px 8px;border-radius:12px;font-size:0.78rem;font-weight:bold;">\uD83D\uDD04 ' + overrideSup + '</span>' +
+            '<button onclick="event.stopPropagation();undoSupervisorChange(\'' + grupoBase.replace(/'/g,"\\'")+"','"+originalSup.replace(/'/g,"\\'")+'\')" style="background:transparent;border:1px solid #f97316;color:#f97316;padding:1px 7px;border-radius:10px;font-size:0.75rem;cursor:pointer;">&times; Restaurar</button>' +
+          '</span>';
+        } else {
+          supLabel = '<button onclick="event.stopPropagation();openChangeSupervisorModal(\'' + grupoBase.replace(/'/g,"\\'") + '\',\'' + originalSup.replace(/'/g,"\\'") + '\')" style="background:transparent;border:1px solid #475569;color:#94a3b8;padding:1px 8px;border-radius:12px;font-size:0.78rem;cursor:pointer;margin-left:8px;" onmouseenter="this.style.borderColor=\'#3b82f6\';this.style.color=\'#93c5fd\'" onmouseleave="this.style.borderColor=\'#475569\';this.style.color=\'#94a3b8\'">&#9998; ' + supDisplay + '</button>';
+        }
+      } else {
+        // SP: mostrar nombre como etiqueta estática (verde)
+        supLabel = '<span style="background:#064e3b;color:#6ee7b7;border:1px solid #10b981;padding:1px 8px;border-radius:12px;font-size:0.78rem;font-weight:bold;margin-left:8px;">\uD83D\uDC64 ' + supDisplay + '</span>';
+      }
+    }
+
+    var headerHtml =
+      '<div style="display:flex; justify-content:space-between; align-items:center; cursor:pointer;" onclick="toggleGroupDetails(\'' + toggleId + '\')">' +
+        '<div style="display:flex;align-items:center;flex-wrap:wrap;gap:4px;">' +
+          '<span style="font-size:1.2rem; font-weight:bold; color:#fff;">\uD83D\uDCC2 ' + grupoBase + '</span>' +
+          supLabel +
+        '</div>' +
+        '<div>' +
+          '<span class="badge" style="background:#3b82f6;color:#fff; margin-right:5px;">' + g.total + ' m\u00e9dicos</span>' +
+          '<span style="color:#94a3b8;">\u25BC</span>' +
+        '</div>' +
+      '</div>' +
+      '<div style="margin-top:10px; display:flex; flex-wrap:wrap; gap:8px;">';
+
+    if (g.pending > 0) {
+      headerHtml += '<span style="background:#64748b; color:#fff; padding:4px 8px; border-radius:4px; font-size:0.8rem; font-weight:600;">Pendientes: ' + g.pending + '</span>';
+    }
+    for (var cat in g.cats) {
+      var catCount = g.cats[cat];
+      var bg = '#f59e0b';
+      if (cat === 'PRESENTE') bg = '#16a34a';
+      else if (cat === 'INASISTENCIA') bg = '#dc2626';
+      else if (cat === 'INCAPACITADO') bg = '#ea580c';
+      else if (cat === 'PERMISO PERSONAL') bg = '#0284c7';
+      else if (cat === 'RENUNCIA') bg = '#475569';
+      headerHtml += '<span style="background:' + bg + '; color:#fff; padding:4px 8px; border-radius:4px; font-size:0.8rem; font-weight:600;">' + cat + ': ' + catCount + '</span>';
+    }
+    headerHtml += '</div>';
+
+    var detailsId = 'group-details-' + toggleId;
+    var detailsHtml = '<div id="' + detailsId + '" style="display:none; margin-top:15px; border-top:1px solid #334155; padding-top:15px;">';
+
+    if (g.doctors && g.doctors.length > 0) {
+      detailsHtml += '<table style="width:100%; border-collapse:collapse; color:#cbd5e1; font-size:0.9rem;">' +
+        '<thead>' +
+          '<tr style="border-bottom:1px solid #475569; text-align:left; background:#0f172a;">' +
+            '<th style="padding:8px;">M\u00e9dico</th>' +
+            '<th style="padding:8px;">Estado</th>' +
+            '<th style="padding:8px;">Turno</th>' +
+            '<th style="padding:8px;">Acci\u00f3n</th>' +
+          '</tr>' +
+        '</thead>' +
+        '<tbody>';
+
+      g.doctors.forEach(function(doc) {
+        var statusColor = '#94a3b8';
+        if (doc.status === 'PRESENTE') statusColor = '#4ade80';
+        else if (doc.status === 'LLENADO (Pdte. revisi\u00f3n)' || doc.status === 'PERMUTA (Pdte. revisi\u00f3n)') statusColor = '#facc15';
+        else if (doc.status !== 'PENDIENTE') statusColor = '#f87171';
+
+        var movedBadge = '';
+        var moveAction = '';
+        if (doc.movedFrom) {
+          movedBadge =
+            '<span style="background:#7c2d12;color:#fdba74;border:1px solid #f97316;padding:2px 8px;border-radius:12px;font-size:0.75rem;font-weight:bold;margin-left:6px;">\uD83D\uDD04 Movido de ' + doc.movedFromDisplay + '</span>' +
+            '<button onclick="undoMove(\'' + doc.nombre.replace(/'/g, "\\'") + '\')" style="background:transparent;border:1px solid #f97316;color:#f97316;padding:1px 7px;border-radius:10px;font-size:0.75rem;cursor:pointer;margin-left:4px;" title="Deshacer movimiento">&times; Regresar</button>';
+        } else {
+          moveAction = '<button onclick="openMoveModal(\'' + doc.nombre.replace(/'/g, "\\'") + '\',\'' + grupoBase.replace(/'/g, "\\'") + '\',\'' + (doc.shift||'').replace(/'/g, "\\'") + '\',\'' + (doc.entrada||'').replace(/'/g, "\\'") + '\',\'' + (doc.salida||'').replace(/'/g, "\\'") + '\', ' + (isSPGroup ? 'true' : 'false') + ')" style="background:#0f172a;border:1px solid #f97316;color:#f97316;padding:3px 10px;border-radius:8px;font-size:0.8rem;cursor:pointer;white-space:nowrap;">\uD83D\uDCE6 Mover a\u2026</button>';
+        }
+        detailsHtml += '<tr style="border-bottom:1px solid #334155;">' +
+          '<td style="padding:8px;">' + doc.nombre + movedBadge + '</td>' +
+          '<td style="padding:8px; color:' + statusColor + '; font-weight:bold;">' + doc.status + '</td>' +
+          '<td style="padding:8px;">' + (doc.shift || '--') + '</td>' +
+          '<td style="padding:6px;">' + moveAction + '</td>' +
+        '</tr>';
+      });
+      detailsHtml += '</tbody></table>';
+    } else {
+      detailsHtml += '<p style="color:#94a3b8; font-size:0.9rem;">Sin detalle de m\u00e9dicos disponibles.</p>';
+    }
+    detailsHtml += '</div>';
+    div.innerHTML = headerHtml + detailsHtml;
+    dash.appendChild(div);
+  });
+  // Render Stats
+  var perc = totalDocs > 0 ? Math.round((totalPresent / totalDocs) * 100) : 0;
+  statsEl.innerHTML = 
+    '<div style="background:#1e293b; padding:15px; border-radius:8px; border:1px solid #3b82f6; text-align:center;">' +
+      '<div style="color:#94a3b8; font-size:0.9rem; font-weight:bold;">Total Programados</div>' +
+      '<div style="color:#fff; font-size:1.8rem; font-weight:bold;">' + totalDocs + '</div>' +
+    '</div>' +
+    '<div style="background:#1e293b; padding:15px; border-radius:8px; border:1px solid #16a34a; text-align:center;">' +
+      '<div style="color:#94a3b8; font-size:0.9rem; font-weight:bold;">Asistencia Real</div>' +
+      '<div style="color:#4ade80; font-size:1.8rem; font-weight:bold;">' + totalPresent + ' <span style="font-size:1rem; color:#94a3b8;">(' + perc + '%)</span></div>' +
+    '</div>' +
+    '<div style="background:#1e293b; padding:15px; border-radius:8px; border:1px solid #64748b; text-align:center;">' +
+      '<div style="color:#94a3b8; font-size:0.9rem; font-weight:bold;">Pendientes</div>' +
+      '<div style="color:#fff; font-size:1.8rem; font-weight:bold;">' + totalPending + '</div>' +
+    '</div>';
+    
+  // Render Shifts Summary
+  function cleanShift(s) {
+    if (!s || s === '--' || s === '-' || s === '0') return 'SIN TURNO ASIGNADO';
+    s = s.trim().toUpperCase();
+    if (s.indexOf('GMT') >= 0 || s.indexOf('HORA ESTÁNDAR') >= 0 || s.length > 40) return 'SIN TURNO ASIGNADO';
+    if (s.indexOf('P-') === 0) s = s.substring(2).trim();
+    
+    // Normalizar horas para agrupar rangos idénticos (ej. "7:00AM-7:00PM" -> "07:00 AM - 07:00 PM")
+    var timeRegex = /(\d{1,2}:\d{2})\s*(AM|PM)\s*-\s*(\d{1,2}:\d{2})\s*(AM|PM)/;
+    var match = s.match(timeRegex);
+    if (match) {
+      // Forzar formato con un solo espacio y rellenar ceros si aplica (ej "7" -> "07")
+      var h1 = match[1].length === 4 ? '0' + match[1] : match[1];
+      var h2 = match[3].length === 4 ? '0' + match[3] : match[3];
+      return h1 + ' ' + match[2] + ' - ' + h2 + ' ' + match[4];
+    }
+    return s;
+  }
+
+  var shiftCountsPlanilla = {};
+  var shiftCountsSP = {};
+  
+  groups.forEach(function(g) {
+    var isSPGroup = g.nombre.toUpperCase().indexOf('SP') === 0;
+    if (g.doctors && g.doctors.length > 0) {
+      g.doctors.forEach(function(doc) {
+        var s = cleanShift(doc.shift);
+        if (isSPGroup) {
+          shiftCountsSP[s] = (shiftCountsSP[s] || 0) + 1;
+        } else {
+          shiftCountsPlanilla[s] = (shiftCountsPlanilla[s] || 0) + 1;
+        }
+      });
+    }
+  });
+  
+  function renderShiftTable(title, countsDict, themeColor) {
+    var keys = Object.keys(countsDict);
+    if (keys.length === 0) return '';
+    
+    keys.sort(function(a, b) {
+      var isTimeA = a.indexOf(':') > 0;
+      var isTimeB = b.indexOf(':') > 0;
+      if (isTimeA && !isTimeB) return -1;
+      if (!isTimeA && isTimeB) return 1;
+      if (a < b) return -1;
+      if (a > b) return 1;
+      return 0;
+    });
+    
+    var html = '<div style="flex:1; min-width:300px; background:#1e293b; padding:15px; border-radius:8px; border:1px solid ' + themeColor + ';">' +
+      '<h4 style="margin:0 0 10px 0; color:' + themeColor + '; font-size:1rem; border-bottom:1px solid #334155; padding-bottom:8px;">' + title + '</h4>' +
+      '<table style="width:100%; border-collapse:collapse; color:#cbd5e1; font-size:0.9rem;">' +
+        '<tbody>';
+        
+    keys.forEach(function(k) {
+      html += '<tr style="border-bottom:1px solid #334155;">' +
+        '<td style="padding:8px 5px; font-weight:bold; color:#e2e8f0;">' + k + '</td>' +
+        '<td style="padding:8px 5px; text-align:right;">' +
+          '<span style="background:' + themeColor + '; color:#fff; padding:4px 10px; border-radius:12px; font-size:0.85rem; font-weight:bold;">' + countsDict[k] + '</span>' +
+        '</td>' +
+      '</tr>';
+    });
+    html += '</tbody></table></div>';
+    return html;
+  }
+  
+  var htmlPlanilla = renderShiftTable('\uD83D\uDCCB Rangos Planilla', shiftCountsPlanilla, '#3b82f6');
+  var htmlSP = renderShiftTable('\uD83D\uDEE0\uFE0F Rangos Servicios Profesionales (SP)', shiftCountsSP, '#10b981');
+  
+  var shiftsHtml = '<div style="background:#0f172a; padding:20px; border-radius:8px; border:1px solid #334155;">' +
+    '<h3 style="margin:0 0 15px 0; font-size:1.1rem; color:#e2e8f0; border-bottom:1px solid #334155; padding-bottom:10px;">\uD83D\uDD51 Desglose Operativo por Rango de Horario</h3>' +
+    '<div style="display:flex; flex-wrap:wrap; gap:20px;">';
+    
+  if (!htmlPlanilla && !htmlSP) {
+    shiftsHtml += '<div style="width:100%; padding:20px; text-align:center; color:#64748b;">No hay turnos programados en la base de datos para esta fecha.</div>';
+  } else {
+    shiftsHtml += htmlPlanilla + htmlSP;
+  }
+  shiftsHtml += '</div></div>';
+  
+  if (shiftsEl) shiftsEl.innerHTML = shiftsHtml;
+}
+
+function toggleGroupDetails(toggleId) {
+  var el = $('group-details-' + toggleId);
+  if (el) {
+    el.style.display = (el.style.display === 'none') ? 'block' : 'none';
+  }
+}
+
+/* ════════ MOVER MÉDICO A OTRO GRUPO (temporal) ═══════ */
+var _moveCtx = {}; // contexto del move modal
+
+function openMoveModal(nombre, currentGroup, shift, entrada, salida, sourceIsSP) {
+  var baseGroup = currentGroup.split(' - ')[0].trim();
+  _moveCtx = { nombre: nombre, fromGroup: baseGroup, entrada: entrada || '', salida: salida || '', isSP: !!sourceIsSP };
+
+  var modal = document.createElement('div');
+  modal.id = 'move-modal-overlay';
+  modal.style.cssText = 'position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.85);z-index:99999;display:flex;justify-content:center;align-items:center;';
+
+  modal.innerHTML =
+    '<div style="background:#1e293b;padding:24px;border-radius:14px;width:94%;max-width:480px;border:1px solid #f97316;box-shadow:0 0 40px rgba(249,115,22,0.3);">' +
+      '<h3 style="margin:0 0 6px;color:#fdba74;font-size:1.2rem;">&#128230; Mover Temporalmente</h3>' +
+      '<p style="color:#94a3b8;font-size:0.9rem;margin:0 0 16px;"><strong style="color:#fff;">' + nombre + '</strong> &rarr; selecciona el grupo destino hoy</p>' +
+      '<div id="move-groups-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:10px;max-height:55vh;overflow-y:auto;padding-right:4px;"><p style="color:#94a3b8;">Cargando grupos&hellip;</p></div>' +
+      '<div style="margin-top:18px;text-align:right;">' +
+        '<button onclick="closeMoveModal()" style="background:#475569;border:none;color:#fff;padding:10px 20px;border-radius:8px;cursor:pointer;font-weight:bold;">Cancelar</button>' +
+      '</div>' +
+    '</div>';
+
+  document.body.appendChild(modal);
+
+  // Cargar grupos activos del dashboard actual (ya cargado en memoria)
+  var activeGroups = [];
+  var dash = $('master-dashboard');
+  if (dash) {
+    var cards = dash.querySelectorAll('[data-group-name]');
+    cards.forEach(function(c) { activeGroups.push(c.getAttribute('data-group-name')); });
+  }
+  // Fallback: usar los nombres de los grupos del dashboard renderizado
+  if (activeGroups.length === 0 && window._lastMasterGroups) {
+    window._lastMasterGroups.forEach(function(g) { activeGroups.push(g.nombre); });
+  }
+  renderMoveGroups(activeGroups, baseGroup);
+}
+
+function renderMoveGroups(groups, exclude) {
+  var grid = $('move-groups-grid');
+  if (!grid) return;
+  var baseExclude = exclude.split(' - ')[0].trim().toUpperCase();
+  var sourceIsSP = _moveCtx.isSP;
+  // Solo mostrar grupos del mismo tipo: SP→SP, Planilla→Planilla
+  var filtered = groups.filter(function(n) {
+    var base = n.split(' - ')[0].trim().toUpperCase();
+    if (base === baseExclude) return false;
+    var destIsSP = base.indexOf('SP') === 0;
+    return destIsSP === sourceIsSP;
+  });
+  if (filtered.length === 0) {
+    grid.innerHTML = '<p style="color:#94a3b8;grid-column:1/-1;">No hay otros grupos activos hoy.</p>';
+    return;
+  }
+  grid.innerHTML = '';
+  filtered.forEach(function(gName) {
+    var isSP = gName.toUpperCase().indexOf('SP') === 0;
+    var card = document.createElement('div');
+    card.style.cssText = 'background:' + (isSP ? '#1c1917' : '#0f172a') + ';border:1px solid ' + (isSP ? '#10b981' : '#3b82f6') + ';border-radius:10px;padding:14px 10px;cursor:pointer;text-align:center;transition:transform 0.15s,box-shadow 0.15s;';
+    card.innerHTML = '<div style="font-size:0.95rem;font-weight:bold;color:#fff;">' + gName + '</div>';
+    card.onmouseenter = function() { card.style.transform='scale(1.04)'; card.style.boxShadow='0 4px 20px rgba(249,115,22,0.4)'; };
+    card.onmouseleave = function() { card.style.transform=''; card.style.boxShadow=''; };
+    card.onclick = function() { confirmMove(gName); };
+    grid.appendChild(card);
+  });
+}
+
+function confirmMove(targetGroupFull) {
+  var targetGroupBase = targetGroupFull.split(' - ')[0].trim();
+  var msg = '¿Mover a <strong>' + _moveCtx.nombre + '</strong> hacia <strong>' + targetGroupBase + '</strong>?' +
+    '<br><small style="color:#94a3b8;">Regresará automáticamente al terminar su turno (' + (_moveCtx.salida || '?') + ').</small>';
+  var overlay = $('move-modal-overlay');
+  if (overlay) {
+    var inner = overlay.querySelector('div');
+    inner.innerHTML =
+      '<h3 style="margin:0 0 12px;color:#fdba74;">Confirmar Movimiento</h3>' +
+      '<p style="color:#e2e8f0;font-size:0.95rem;line-height:1.5;">' + msg + '</p>' +
+      '<div style="display:flex;gap:10px;margin-top:18px;">' +
+        '<button onclick="closeMoveModal()" style="flex:1;background:#475569;border:none;color:#fff;padding:12px;border-radius:8px;cursor:pointer;font-weight:bold;">Cancelar</button>' +
+        '<button id="btn-confirm-move" style="flex:1;background:#ea580c;border:none;color:#fff;padding:12px;border-radius:8px;cursor:pointer;font-weight:bold;">Sí, Mover</button>' +
+      '</div>';
+    $('btn-confirm-move').onclick = function() {
+      var btn = $('btn-confirm-move');
+      btn.disabled = true; btn.textContent = 'Guardando...';
+      var dateStr = (function(){
+        var d = new Date();
+        return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+      })();
+      var rec = {
+        nombre: _moveCtx.nombre,
+        fromGroup: _moveCtx.fromGroup,
+        toGroup: targetGroupBase,
+        entrada: _moveCtx.entrada,
+        salida: _moveCtx.salida,
+        date: dateStr
+      };
+      google.script.run
+        .withSuccessHandler(function() {
+          closeMoveModal();
+          loadMaster(); // refresca el dashboard
+        })
+        .withFailureHandler(function(e) {
+          btn.disabled = false; btn.textContent = 'Sí, Mover';
+          alert('Error al guardar: ' + e.message);
+        })
+        .saveTemporaryReassignment(rec);
+    };
+  }
+}
+
+function undoMove(nombre) {
+  if (!confirm('¿Deshacer el movimiento temporal de ' + nombre + ' y regresar a su grupo original?')) return;
+  loader(true);
+  google.script.run
+    .withSuccessHandler(function() {
+      loader(false);
+      loadMaster();
+    })
+    .withFailureHandler(onErr)
+    .removeTemporaryReassignment(nombre);
+}
+
+function closeMoveModal() {
+  var el = $('move-modal-overlay');
+  if (el) el.remove();
+}
+
+/* ════════ CAMBIAR SUPERVISOR DE GRUPO (temporal) ═══════ */
+var _supCtx = {};
+
+function openChangeSupervisorModal(grupoBase, currentSupervisor) {
+  _supCtx = { grupo: grupoBase, oldSupervisor: currentSupervisor };
+
+  var overlay = document.createElement('div');
+  overlay.id = 'sup-change-modal';
+  overlay.style.cssText = 'position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.88);z-index:99999;display:flex;justify-content:center;align-items:center;';
+  overlay.innerHTML =
+    '<div style="background:#1e293b;padding:26px;border-radius:14px;width:94%;max-width:480px;border:1px solid #3b82f6;box-shadow:0 0 40px rgba(59,130,246,0.3);">' +
+      '<h3 style="margin:0 0 6px;color:#93c5fd;font-size:1.2rem;">&#9998; Cambiar Supervisor</h3>' +
+      '<p style="color:#94a3b8;font-size:0.9rem;margin:0 0 14px;"><strong style="color:#fff;">' + grupoBase + '</strong> &mdash; supervisor actual: <em>' + (currentSupervisor || 'Sin asignar') + '</em></p>' +
+      '<input id="sup-search-input" type="text" placeholder="Buscar supervisor..." autocomplete="off" style="width:100%;box-sizing:border-box;background:#0f172a;border:1px solid #3b82f6;color:#fff;padding:10px 14px;border-radius:8px;font-size:0.95rem;margin-bottom:10px;">' +
+      '<div id="sup-search-results" style="max-height:45vh;overflow-y:auto;display:grid;grid-template-columns:1fr;gap:6px;"><p style="color:#94a3b8;">Cargando...</p></div>' +
+      '<div style="margin-top:16px;text-align:right;">' +
+        '<button onclick="closeSupChangeModal()" style="background:#475569;border:none;color:#fff;padding:10px 20px;border-radius:8px;cursor:pointer;font-weight:bold;">Cancelar</button>' +
+      '</div>' +
+    '</div>';
+  document.body.appendChild(overlay);
+
+  // Cargar lista de supervisores
+  google.script.run
+    .withSuccessHandler(function(list) {
+      window._allSupervisors = list || [];
+      renderSupSearchResults(window._allSupervisors, '');
+    })
+    .withFailureHandler(function() {
+      var el = $('sup-search-results');
+      if (el) el.innerHTML = '<p style="color:#f87171;">Error al cargar supervisores.</p>';
+    })
+    .getAllSupervisorsList();
+
+  $('sup-search-input').addEventListener('input', function() {
+    var q = this.value.trim().toUpperCase();
+    renderSupSearchResults(window._allSupervisors || [], q);
+  });
+}
+
+function renderSupSearchResults(list, query) {
+  var el = $('sup-search-results');
+  if (!el) return;
+  var filtered = list.filter(function(s) {
+    return !query || s.nombre.toUpperCase().indexOf(query) >= 0;
+  });
+  if (filtered.length === 0) {
+    el.innerHTML = '<p style="color:#94a3b8;">Sin resultados.</p>';
+    return;
+  }
+  el.innerHTML = '';
+  filtered.forEach(function(s) {
+    var isCurrentSup = s.nombre === _supCtx.oldSupervisor;
+    var btn = document.createElement('button');
+    btn.style.cssText = 'background:' + (isCurrentSup ? '#1e3a5f' : '#0f172a') + ';border:1px solid ' + (isCurrentSup ? '#3b82f6' : '#334155') + ';color:#e2e8f0;padding:10px 14px;border-radius:8px;text-align:left;cursor:pointer;font-size:0.9rem;width:100%;';
+    btn.textContent = s.nombre + (isCurrentSup ? ' \u2714 Actual' : '');
+    btn.onmouseenter = function() { btn.style.borderColor = '#3b82f6'; btn.style.background = '#1e3a5f'; };
+    btn.onmouseleave = function() { btn.style.borderColor = isCurrentSup ? '#3b82f6' : '#334155'; btn.style.background = isCurrentSup ? '#1e3a5f' : '#0f172a'; };
+    btn.onclick = function() { confirmSupChange(s.nombre); };
+    el.appendChild(btn);
+  });
+}
+
+function confirmSupChange(newSupervisor) {
+  var overlay = $('sup-change-modal');
+  if (!overlay) return;
+  var inner = overlay.querySelector('div');
+  inner.innerHTML =
+    '<h3 style="margin:0 0 12px;color:#93c5fd;">Confirmar Cambio de Supervisor</h3>' +
+    '<p style="color:#e2e8f0;font-size:0.95rem;line-height:1.6;">' +
+      'Asignar a <strong style="color:#4ade80;">' + newSupervisor + '</strong><br>' +
+      'como supervisor temporal de <strong style="color:#fff;">' + _supCtx.grupo + '</strong>.' +
+      '<br><small style="color:#94a3b8;">El supervisor podr\u00e1 ver todos los m\u00e9dicos de este grupo al entrar hoy.</small>' +
+    '</p>' +
+    '<div style="display:flex;gap:10px;margin-top:18px;">' +
+      '<button onclick="closeSupChangeModal()" style="flex:1;background:#475569;border:none;color:#fff;padding:12px;border-radius:8px;cursor:pointer;font-weight:bold;">Cancelar</button>' +
+      '<button id="btn-confirm-sup" style="flex:1;background:linear-gradient(135deg,#1d4ed8,#3b82f6);border:none;color:#fff;padding:12px;border-radius:8px;cursor:pointer;font-weight:bold;">\u2705 Confirmar</button>' +
+    '</div>';
+  $('btn-confirm-sup').onclick = function() {
+    var btn = $('btn-confirm-sup');
+    btn.disabled = true; btn.textContent = 'Guardando...';
+    var dateStr = _getTodayStr();
+    var rec = {
+      grupo: _supCtx.grupo,
+      newSupervisor: newSupervisor,
+      oldSupervisor: _supCtx.oldSupervisor,
+      date: dateStr
+    };
+    google.script.run
+      .withSuccessHandler(function() {
+        closeSupChangeModal();
+        loadMaster();
+      })
+      .withFailureHandler(function(e) {
+        btn.disabled = false; btn.textContent = '\u2705 Confirmar';
+        alert('Error: ' + e.message);
+      })
+      .saveGroupSupervisorReassignment(rec);
+  };
+}
+
+function undoSupervisorChange(grupoBase, originalSupervisor) {
+  if (!confirm('\u00bfRestaurar al supervisor original ' + (originalSupervisor || '') + ' para ' + grupoBase + '?')) return;
+  loader(true);
+  google.script.run
+    .withSuccessHandler(function() { loader(false); loadMaster(); })
+    .withFailureHandler(onErr)
+    .removeGroupSupervisorReassignment(grupoBase);
+}
+
+function closeSupChangeModal() {
+  var el = $('sup-change-modal');
+  if (el) el.remove();
+}
+
+function openManualGroupModal() {
+  alert('Esta función se integrará en la siguiente actualización para permitir crear asignaciones manuales locales.');
+}
+
+/* ════════ NOTIFICACIONES DE REASIGNACIÓN TEMPORAL ══════════════════ */
+
+/* ── SUPERVISOR: modal de aviso al entrar ─────────────────────────── */
+function checkSupervisorReassignmentNotif(grupo, supNombre) {
+  google.script.run
+    .withSuccessHandler(function(list) {
+      if (!list || list.length === 0) return;
+
+      // Filtrar los que el supervisor ya reconoció hoy (localStorage)
+      var today = _getTodayStr();
+      var pending = list.filter(function(r) {
+        var ackKey = 'RA_ACK_' + today + '_' + supNombre + '_' + r.nombre;
+        return !localStorage.getItem(ackKey);
+      });
+
+      if (pending.length === 0) return;
+      showSupervisorReassignmentModal(pending, supNombre, today);
+    })
+    .withFailureHandler(function() {}) // silencioso si falla
+    .getReassignmentsForGroup(grupo);
+}
+
+function showSupervisorReassignmentModal(list, supNombre, today) {
+  var overlay = document.createElement('div');
+  overlay.id = 'ra-sup-modal';
+  overlay.style.cssText = [
+    'position:fixed;top:0;left:0;width:100%;height:100%;',
+    'background:rgba(0,0,0,0.92);z-index:999999;',
+    'display:flex;justify-content:center;align-items:center;'
+  ].join('');
+
+  var listHtml = list.map(function(r) {
+    return '<div style="background:#1e293b;border-left:4px solid #f97316;border-radius:8px;padding:14px 16px;margin-bottom:10px;">' +
+      '<div style="color:#fdba74;font-size:1rem;font-weight:bold;">&#128100; ' + r.nombre + '</div>' +
+      '<div style="color:#94a3b8;font-size:0.85rem;margin-top:4px;">Movido desde: <strong style="color:#e2e8f0;">' + r.fromGroup + '</strong></div>' +
+      '<div style="color:#94a3b8;font-size:0.85rem;">Turno: <strong style="color:#e2e8f0;">' + (r.entrada || '?') + ' &ndash; ' + (r.salida || '?') + '</strong></div>' +
+    '</div>';
+  }).join('');
+
+  // IDs de checkboxes por médico
+  var checkboxes = list.map(function(r, i) {
+    return '<label style="display:flex;align-items:center;gap:8px;color:#94a3b8;font-size:0.85rem;cursor:pointer;">' +
+      '<input type="checkbox" id="ra-ack-' + i + '" style="width:16px;height:16px;accent-color:#f97316;">' +
+      'No volver a mostrar hoy este aviso (' + r.nombre + ')' +
+    '</label>';
+  }).join('<br>');
+
+  overlay.innerHTML =
+    '<div style="background:#0f172a;border:1px solid #f97316;border-radius:16px;width:95%;max-width:480px;padding:28px;box-shadow:0 0 50px rgba(249,115,22,0.35);">' +
+      '<div style="display:flex;align-items:center;gap:12px;margin-bottom:16px;">' +
+        '<span style="font-size:2rem;">&#x1F514;</span>' +
+        '<div>' +
+          '<h3 style="margin:0;color:#fdba74;font-size:1.2rem;">Aviso del Jefe de Turno</h3>' +
+          '<p style="margin:4px 0 0;color:#94a3b8;font-size:0.85rem;">Se te han asignado m&eacute;dicos adicionales para este turno</p>' +
+        '</div>' +
+      '</div>' +
+      '<div style="max-height:45vh;overflow-y:auto;padding-right:4px;margin-bottom:16px;">' +
+        listHtml +
+      '</div>' +
+      '<div style="background:#1e293b;border-radius:8px;padding:12px;margin-bottom:18px;">' +
+        checkboxes +
+      '</div>' +
+      '<button id="ra-sup-accept" style="width:100%;background:linear-gradient(135deg,#ea580c,#f97316);border:none;color:#fff;padding:14px;border-radius:10px;font-size:1rem;font-weight:bold;cursor:pointer;letter-spacing:0.5px;">' +
+        '&#x2705; Entendido, Aceptar' +
+      '</button>' +
+    '</div>';
+
+  document.body.appendChild(overlay);
+
+  $('ra-sup-accept').onclick = function() {
+    // Guardar acknowledgments en localStorage según checkboxes marcados
+    list.forEach(function(r, i) {
+      var cb = $('ra-ack-' + i);
+      if (cb && cb.checked) {
+        var ackKey = 'RA_ACK_' + today + '_' + supNombre + '_' + r.nombre;
+        localStorage.setItem(ackKey, '1');
+      }
+    });
+    overlay.remove();
+  };
+}
+
+/* ── MÉDICO: aviso antes del formulario de asistencia ─────────────── */
+function checkDoctorReassignmentNotif(onDone) {
+  if (!U || !U.nombre) { onDone(); return; }
+  google.script.run
+    .withSuccessHandler(function(ra) {
+      if (!ra) { onDone(); return; }
+      showDoctorReassignmentNotice(ra, onDone);
+    })
+    .withFailureHandler(function() { onDone(); }) // silencioso
+    .getMyReassignment(U.nombre);
+}
+
+function showDoctorReassignmentNotice(ra, onDone) {
+  var overlay = document.createElement('div');
+  overlay.id = 'ra-doc-notice';
+  overlay.style.cssText = [
+    'position:fixed;top:0;left:0;width:100%;height:100%;',
+    'background:rgba(0,0,0,0.92);z-index:999999;',
+    'display:flex;justify-content:center;align-items:center;'
+  ].join('');
+
+  overlay.innerHTML =
+    '<div style="background:#1c1917;border:2px solid #f97316;border-radius:16px;width:92%;max-width:420px;padding:28px;box-shadow:0 0 50px rgba(249,115,22,0.4);text-align:center;">' +
+      '<div style="font-size:3rem;margin-bottom:12px;">&#x1F4E8;</div>' +
+      '<h3 style="margin:0 0 8px;color:#fdba74;font-size:1.3rem;">Reasignaci&oacute;n de Grupo</h3>' +
+      '<p style="color:#e2e8f0;font-size:1rem;line-height:1.6;margin:0 0 16px;">' +
+        'El <strong style="color:#f97316;">Jefe de Turno</strong> te ha asignado a:<br>' +
+        '<strong style="color:#4ade80;font-size:1.2rem;">' + ra.toGroup + '</strong>' +
+      '</p>' +
+      '<div style="background:#0f172a;border-left:4px solid #4ade80;border-radius:8px;padding:12px 16px;text-align:left;margin-bottom:20px;">' +
+        '<div style="color:#94a3b8;font-size:0.85rem;margin-bottom:4px;">&#128337; Turno de reasignaci&oacute;n:</div>' +
+        '<div style="color:#fff;font-weight:bold;">' + (ra.entrada || '?') + ' &ndash; ' + (ra.salida || '?') + '</div>' +
+        '<div style="color:#94a3b8;font-size:0.82rem;margin-top:8px;">Al terminar tu turno regresar&aacute;s autom&aacute;ticamente a <strong style="color:#e2e8f0;">' + ra.fromGroup + '</strong>.</div>' +
+      '</div>' +
+      '<div style="background:#422006;border:1px solid #f97316;border-radius:8px;padding:12px;margin-bottom:20px;font-size:0.9rem;color:#fdba74;">' +
+        '&#x26A0;&#xFE0F; D&eacute;bete <strong>reportarte con el supervisor</strong> de <strong>' + ra.toGroup + '</strong> al llegar.' +
+      '</div>' +
+      '<button id="ra-doc-ok" style="width:100%;background:linear-gradient(135deg,#16a34a,#22c55e);border:none;color:#fff;padding:14px;border-radius:10px;font-size:1rem;font-weight:bold;cursor:pointer;">' +
+        '&#x2705; Entendido, Continuar' +
+      '</button>' +
+    '</div>';
+
+  document.body.appendChild(overlay);
+  $('ra-doc-ok').onclick = function() {
+    overlay.remove();
+    onDone(); // continúa al formulario de asistencia
+  };
+}
+
+/* ── Helpers ──────────────────────────────────────────────────────── */
+function _getTodayStr() {
+  var d = new Date();
+  return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0');
+}
+</script>
